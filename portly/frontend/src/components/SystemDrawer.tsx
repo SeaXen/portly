@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import type { DockerSystemDf, SystemStats } from '../types';
+import { useOptionalTelemetry } from '../state/TelemetryContext';
+import type { DockerSystemDf, StatsData, SystemStats } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
@@ -10,7 +11,15 @@ interface SystemDrawerProps {
   onClose: () => void;
   defaultSection?: string;
   readOnly?: boolean;
+  telemetryStats?: StatsData | null;
 }
+
+const SPARKLINE_SERIES: Array<{ key: 'cpu' | 'memory' | 'disk' | 'network'; label: string; stroke: string }> = [
+  { key: 'cpu', label: 'CPU', stroke: 'var(--accent)' },
+  { key: 'memory', label: 'Memory', stroke: 'var(--success)' },
+  { key: 'disk', label: 'Disk', stroke: 'var(--warning)' },
+  { key: 'network', label: 'Network', stroke: 'var(--accent)' },
+];
 
 const SECTION_IDS: Record<string, string> = {
   cpu: 'sys-cpu',
@@ -25,8 +34,11 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({
   onClose,
   defaultSection,
   readOnly = false,
+  telemetryStats: propTelemetryStats,
 }) => {
   const { success, error } = useToast();
+  const telemetry = useOptionalTelemetry();
+  const telemetryStats = propTelemetryStats ?? telemetry?.stats ?? null;
   const containerRef = useFocusTrap<HTMLDivElement>(true, onClose);
   const [stats, setStats] = useState<SystemStats | null>(null);
   const [dockerDf, setDockerDf] = useState<DockerSystemDf | null>(null);
@@ -166,6 +178,51 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({
                   </div>
                 </div>
               </div>
+
+              {telemetryStats && (
+                <div className="inspector-section" aria-label="Live telemetry sparklines">
+                  <div className="inspector-section-title">Live 60-Point Telemetry</div>
+                  <div className="system-drawer-grid">
+                    {SPARKLINE_SERIES.map(({ key, label, stroke }) => {
+                      const metric = telemetryStats[key];
+                      const points = metric?.sparkline || '0.0,20.0 60.0,20.0';
+                      return (
+                        <div key={key} className="inspector-sparkline-card">
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'baseline',
+                              marginBottom: 'var(--space-1)',
+                            }}
+                          >
+                            <span className="inspector-stat-meta">{metric?.label || label}</span>
+                            <span className="mono-num" style={{ fontWeight: 600, color: 'var(--text)' }}>
+                              {metric?.value || '—'}
+                            </span>
+                          </div>
+                          <svg
+                            viewBox="0 0 60 22"
+                            preserveAspectRatio="none"
+                            className="inspector-sparkline-svg"
+                            role="img"
+                            aria-label={`${label} 60-point sparkline`}
+                          >
+                            <polyline
+                              points={points}
+                              fill="none"
+                              stroke={stroke}
+                              strokeWidth="1.6"
+                              strokeLinejoin="round"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div id="sys-cpu" className="inspector-section">
                 <div className="inspector-section-title">CPU Load Per Core</div>

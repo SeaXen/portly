@@ -100,6 +100,20 @@ describe('CommandPalette selection', () => {
     openSpy.mockRestore();
   });
 
+  it('inspects launchable app on Shift+Enter without opening a new tab', () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const { input, onSelectApp, onClose } = renderPalette();
+
+    fireEvent.change(input, { target: { value: 'grafana' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(onSelectApp).toHaveBeenCalledWith(appWithUrl);
+    expect(onClose).toHaveBeenCalled();
+
+    openSpy.mockRestore();
+  });
+
   it('uses theme-aware semantic styling without inline dark-only backgrounds', () => {
     renderPalette();
     const palette = document.querySelector('.command-palette') as HTMLElement;

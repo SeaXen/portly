@@ -89,7 +89,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [density, setDensity] = useState<'compact' | 'comfy'>('compact');
   const [theme, setTheme] = useState<Theme>('dark');
-  const [accent, setAccent] = useState('#8C9EFF');
+  const [accent, setAccent] = useState('#7C93FF');
   const [kioskMode, setKioskMode] = useState(false);
   const [kioskAutoCycle, setKioskAutoCycle] = useState(false);
   const [dockerBannerDismissed, setDockerBannerDismissed] = useState(false);
@@ -129,6 +129,8 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     onNotify: { success, warning, error, info },
   });
 
+  const { syncFromStream, setSafeMode } = safeModeHook;
+
   // Hydrate shell preferences once from backend settings
   const hydratedRef = useRef(false);
   useEffect(() => {
@@ -146,16 +148,16 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
       setKioskAutoCycle(settings.kiosk_auto_cycle === 'true');
     }
     if (settings.safe_mode !== undefined) {
-      safeModeHook.setSafeMode(settings.safe_mode !== 'false');
+      setSafeMode(settings.safe_mode !== 'false');
     }
-  }, [settings, safeModeHook]);
+  }, [settings, setSafeMode]);
 
   // Keep Safe Mode synchronized with SSE ticks
   useEffect(() => {
     if (safeModeFromStream !== null) {
-      safeModeHook.syncFromStream(safeModeFromStream, unlockRemainingFromStream);
+      syncFromStream(safeModeFromStream, unlockRemainingFromStream);
     }
-  }, [safeModeFromStream, unlockRemainingFromStream, safeModeHook]);
+  }, [safeModeFromStream, unlockRemainingFromStream, syncFromStream]);
 
   // Theme & accent CSS variable sync
   useEffect(() => {
@@ -166,13 +168,9 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     const apply = () => {
       const resolved = theme === 'system' ? (media?.matches ? 'dark' : 'light') : theme;
       document.documentElement.setAttribute('data-theme', resolved);
-      if (resolved === 'light') {
-        document.documentElement.style.removeProperty('--accent');
-        document.documentElement.style.removeProperty('--app-accent');
-      } else {
-        document.documentElement.style.setProperty('--accent', accent);
-        document.documentElement.style.setProperty('--app-accent', accent);
-      }
+      document.documentElement.style.setProperty('--user-accent', accent);
+      document.documentElement.style.removeProperty('--accent');
+      document.documentElement.style.removeProperty('--app-accent');
     };
     apply();
     media?.addEventListener?.('change', apply);
@@ -296,6 +294,15 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     [readOnly, refresh, error],
   );
 
+  // Prune selectedIds when filteredApps changes
+  useEffect(() => {
+    const visibleIds = new Set(filters.filteredApps.map((a) => a.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => visibleIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [filters.filteredApps]);
+
   const handleBulkAction = useCallback(
     async (
       action: 'start' | 'stop' | 'restart' | 'pin' | 'unpin' | 'hide' | 'unhide' | 'move' | 'tag',
@@ -304,8 +311,14 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
       if (readOnly || selectedIds.length === 0) return;
       const run = async () => {
         try {
-          await api.bulkAction({ ids: selectedIds, action, ...extra });
-          success(`Bulk action '${action}' applied to ${selectedIds.length} service(s).`);
+          const res = await api.bulkAction({ ids: selectedIds, action, ...extra });
+          if (res?.failed && res.failed.length > 0) {
+            warning(
+              `Bulk '${action}' partially completed: ${res.failed.length} of ${selectedIds.length} failed.`,
+            );
+          } else {
+            success(`Bulk action '${action}' applied to ${selectedIds.length} service(s).`);
+          }
           setSelectedIds([]);
           await refresh();
         } catch (e: any) {
@@ -319,7 +332,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
         await run();
       }
     },
-    [readOnly, selectedIds, safeModeHook, success, error, refresh],
+    [readOnly, selectedIds, safeModeHook, success, warning, error, refresh],
   );
 
   const handleSaveCategory = async (e: React.FormEvent) => {
@@ -825,6 +838,35 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
         }}
         onCancel={safeModeHook.cancelPending}
       />
+
+      {kioskMode && (
+        <div
+          className="bulk-action-bar"
+          role="region"
+          aria-label="Kiosk controls"
+        >
+          <span className="badge badge-accent">Kiosk Mode</span>
+          <button
+            type="button"
+            className={kioskAutoCycle ? 'btn-primary btn-xs' : 'btn-secondary btn-xs'}
+            aria-pressed={kioskAutoCycle}
+            onClick={() => {
+              const next = !kioskAutoCycle;
+              setKioskAutoCycle(next);
+              void api.updateSettings({ kiosk_auto_cycle: String(next) }).catch(() => {});
+            }}
+          >
+            Auto-Cycle: {kioskAutoCycle ? 'ON' : 'OFF'}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary btn-xs"
+            onClick={() => setKioskMode(false)}
+          >
+            Exit Kiosk
+          </button>
+        </div>
+      )}
 
       {showCatModal && !readOnly && (
         <div className="modal-backdrop" onClick={() => setShowCatModal(false)}>

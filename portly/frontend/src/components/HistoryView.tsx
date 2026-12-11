@@ -100,6 +100,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
                 return (
                   <div key={evt.id} className="activity-item">
+                    <span className="activity-item-time mono-num">{dateStr}</span>
                     <span
                       className={`${getBadgeClass(evt.type || '')} badge-mono`}
                       style={{
@@ -110,7 +111,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       {(evt.type || 'event').replace(/_/g, ' ')}
                     </span>
                     <span className="activity-item-msg">{evt.message}</span>
-                    <span className="activity-item-time mono-num">{dateStr}</span>
+                    <span className="drawer-subtitle">{evt.actor || 'system'}</span>
                   </div>
                 );
               })}

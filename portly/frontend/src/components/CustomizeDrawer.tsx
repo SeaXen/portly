@@ -32,13 +32,48 @@ interface CustomizeDrawerProps {
 }
 
 const ACCENT_PRESETS = [
-  { color: '#8C9EFF', label: 'Indigo' },
+  { color: '#7C93FF', label: 'Indigo' },
   { color: '#5EEAD4', label: 'Teal' },
   { color: '#FBBF77', label: 'Amber' },
   { color: '#F5A3D0', label: 'Rose' },
   { color: '#B6E36B', label: 'Lime' },
   { color: '#C4B5FD', label: 'Violet' },
 ];
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  if (!a || !b) return 4.5;
+  const l1 = relativeLuminance(a);
+  const l2 = relativeLuminance(b);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function mixHex(hexA: string, hexB: string, weightA: number): string {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  if (!a || !b) return hexA;
+  const w = Math.max(0, Math.min(1, weightA));
+  const rgb = a.map((c, i) => Math.round(c * w + b[i] * (1 - w)));
+  return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
 
 export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
   onClose,
@@ -231,6 +266,45 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
                 style={{ padding: 0, cursor: 'pointer' }}
               />
             </div>
+
+            {(() => {
+              const resolvedMode =
+                theme === 'system'
+                  ? (typeof window.matchMedia === 'function' &&
+                      window.matchMedia('(prefers-color-scheme: dark)').matches
+                      ? 'dark'
+                      : 'light')
+                  : theme;
+              const surfaceHex =
+                resolvedMode === 'light' ? '#FFFFFF' : resolvedMode === 'oled' ? '#0A0B0F' : '#131620';
+              const effectiveAccent =
+                resolvedMode === 'light' ? mixHex(accent, '#0F172A', 0.72) : accent;
+              const ratio = contrastRatio(effectiveAccent, surfaceHex);
+              const aaPass = ratio >= 4.5;
+              return (
+                <div
+                  className="system-metric-card"
+                  aria-label="Live accent contrast preview"
+                  style={{
+                    marginTop: 'var(--space-3)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 'var(--space-2)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                    <span className="btn-primary btn-xs" style={{ pointerEvents: 'none' }}>
+                      Primary
+                    </span>
+                    <span className="badge badge-accent">Badge</span>
+                  </div>
+                  <span className={`badge badge-mono ${aaPass ? 'badge-success' : 'badge-warning'}`}>
+                    {ratio.toFixed(1)}:1 {aaPass ? 'AA Pass' : 'Large / Border'}
+                  </span>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Layout & Navigation Defaults */}

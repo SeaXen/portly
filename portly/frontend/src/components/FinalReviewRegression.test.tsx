@@ -4,7 +4,9 @@ import { UserManagementDrawer } from './UserManagementDrawer';
 import { AppDetailDrawer } from './inspector/AppDetailDrawer';
 import { AddAppModal } from './AddAppModal';
 import { ConflictsView } from './ConflictsView';
+import { CustomizeDrawer } from './CustomizeDrawer';
 import { StacksView } from './StacksView';
+import { SystemDrawer } from './SystemDrawer';
 import { App } from '../App';
 import { ToastProvider } from './Toast';
 import { api } from '../api';
@@ -23,6 +25,8 @@ vi.mock('../api', () => ({
     getComposeStacks: vi.fn(),
     getApps: vi.fn(),
     getStats: vi.fn(),
+    getSystemStats: vi.fn(),
+    getDockerSystemDf: vi.fn(),
     getCategories: vi.fn(),
     getRules: vi.fn(),
     getViews: vi.fn(),
@@ -46,6 +50,8 @@ const getPortReservations = vi.mocked(api.getPortReservations);
 const getComposeStacks = vi.mocked(api.getComposeStacks);
 const getApps = vi.mocked(api.getApps);
 const getStats = vi.mocked(api.getStats);
+const getSystemStats = vi.mocked(api.getSystemStats);
+const getDockerSystemDf = vi.mocked(api.getDockerSystemDf);
 const getCategories = vi.mocked(api.getCategories);
 const getRules = vi.mocked(api.getRules);
 const getViews = vi.mocked(api.getViews);
@@ -103,6 +109,17 @@ describe('Final pre-Docker regression fixes', () => {
       last_scan: Date.now() / 1000,
     });
     getStats.mockResolvedValue({} as any);
+    getSystemStats.mockResolvedValue({
+      hostname: 'portly-host',
+      platform: 'Linux',
+      uptime: '2d',
+      cpu_per_core: [12, 18],
+      memory: { used_gb: 4, total_gb: 16, percent: 25 },
+      swap: { used_gb: 0, total_gb: 2, percent: 0 },
+      disks: [{ mountpoint: '/', device: '/dev/sda1', used_gb: 20, total_gb: 100, percent: 20 }],
+      interfaces: [{ name: 'eth0', ip: '10.0.0.2' }],
+    } as any);
+    getDockerSystemDf.mockResolvedValue({ available: false } as any);
     getCategories.mockResolvedValue([
       { id: 'development', name: 'Development', color: '#8C9EFF', sort_order: 0, mode: 'auto' },
     ]);
@@ -220,7 +237,7 @@ describe('Final pre-Docker regression fixes', () => {
     expect(textarea.value).toBe('docker run -d -p 8081:8080 nginx');
   });
 
-  it('defaults App to HomeView', async () => {
+  it('defaults App to HomeView and sets --user-accent without inline --accent override', async () => {
     render(
       <div id="portly-app-root">
         <ToastProvider>
@@ -232,6 +249,8 @@ describe('Final pre-Docker regression fixes', () => {
     await waitFor(() => {
       expect(document.querySelector('.home-view')).toBeTruthy();
     });
+    expect(document.documentElement.style.getPropertyValue('--user-accent')).toBe('#7C93FF');
+    expect(document.documentElement.style.getPropertyValue('--accent')).toBe('');
   });
 
   it('opens AppDetailDrawer on initialTab="network" from ConflictsView Fix Port button', async () => {
@@ -254,7 +273,7 @@ describe('Final pre-Docker regression fixes', () => {
     expect(onOpenDetail).toHaveBeenCalledWith(baseHostApp, 'network');
   });
 
-  it('provides a working Cancel button in StacksView when editing or creating', async () => {
+  it('reverts edited YAML when Cancel is clicked in StacksView', async () => {
     render(
       <div id="portly-app-root">
         <ToastProvider>
@@ -268,12 +287,70 @@ describe('Final pre-Docker regression fixes', () => {
 
     const yamlInput = screen.getByLabelText('docker-compose.yml definition') as HTMLTextAreaElement;
     fireEvent.change(yamlInput, { target: { value: 'modified: true' } });
+    expect(yamlInput.value).toBe('modified: true');
 
     const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
     fireEvent.click(cancelBtn);
 
     await waitFor(() => {
-      expect((screen.getByLabelText('docker-compose.yml definition') as HTMLTextAreaElement).readOnly).toBe(true);
+      const reverted = screen.getByLabelText('docker-compose.yml definition') as HTMLTextAreaElement;
+      expect(reverted.readOnly).toBe(true);
+      expect(reverted.value).toContain('nginx:alpine');
     });
+  });
+
+  it('renders 60-point CPU, Memory, Disk, and Network sparklines in SystemDrawer', async () => {
+    const telemetryStats = {
+      cpu: { label: 'CPU', value: '18%', context: '', sparkline: '0,18 30,10 60,14', percent: 18 },
+      memory: { label: 'RAM', value: '25%', context: '', sparkline: '0,15 30,15 60,15', percent: 25 },
+      disk: { label: 'DISK', value: '20%', context: '', sparkline: '0,16 30,16 60,16', percent: 20 },
+      network: { label: 'NET', value: '1.2 MB/s', context: '', sparkline: '0,20 30,8 60,12' },
+    } as any;
+
+    render(
+      <div id="portly-app-root">
+        <ToastProvider>
+          <SystemDrawer onClose={vi.fn()} telemetryStats={telemetryStats} />
+        </ToastProvider>
+      </div>,
+    );
+
+    expect(await screen.findByLabelText('CPU 60-point sparkline')).toBeTruthy();
+    expect(screen.getByLabelText('Memory 60-point sparkline')).toBeTruthy();
+    expect(screen.getByLabelText('Disk 60-point sparkline')).toBeTruthy();
+    expect(screen.getByLabelText('Network 60-point sparkline')).toBeTruthy();
+  });
+
+  it('renders live accent contrast preview with WCAG ratio in CustomizeDrawer', async () => {
+    render(
+      <div id="portly-app-root">
+        <ToastProvider>
+          <CustomizeDrawer
+            onClose={vi.fn()}
+            viewType="table"
+            onChangeViewType={vi.fn()}
+            theme="dark"
+            onChangeTheme={vi.fn()}
+            density="compact"
+            onChangeDensity={vi.fn()}
+            groupBy="none"
+            onChangeGroupBy={vi.fn()}
+            sortBy="port"
+            onChangeSortBy={vi.fn()}
+            categories={[]}
+            rules={[]}
+            onRulesUpdated={vi.fn()}
+            accent="#7C93FF"
+            onChangeAccent={vi.fn()}
+            visibleFields={{}}
+            onToggleField={vi.fn()}
+          />
+        </ToastProvider>
+      </div>,
+    );
+
+    const preview = await screen.findByLabelText('Live accent contrast preview');
+    expect(preview.textContent).toContain('AA Pass');
+    expect(preview.textContent).toContain(':1');
   });
 });

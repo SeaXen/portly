@@ -316,11 +316,11 @@ export function UserManagementDrawer({ isOpen, onClose, currentUser }: UserManag
                 ) : auditLogs.length === 0 ? (
                   <div className="drawer-subtitle">No audit logs recorded yet.</div>
                 ) : (
-                  <div className="activity-feed">
+                  <div className="inspector-kv-list">
                     {auditLogs.map((log, idx) => {
                       const ts = log.ts ?? log.timestamp;
                       return (
-                        <div key={log.id || idx} className="activity-item" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 'var(--space-1)' }}>
+                        <div key={log.id || idx} className="system-metric-card" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                             <span className="badge badge-accent badge-mono">
                               {log.event_type || log.type}

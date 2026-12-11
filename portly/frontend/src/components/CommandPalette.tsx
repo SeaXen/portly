@@ -196,6 +196,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       if (!current) return;
       if (current.type === 'action') {
         current.data.run();
+      } else if (e.shiftKey) {
+        onSelectApp(current.data);
+        onClose();
       } else {
         activateApp(current.data);
       }
