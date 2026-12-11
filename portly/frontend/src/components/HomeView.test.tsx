@@ -363,4 +363,89 @@ describe('HomeView & AppCard', () => {
     expect(monToggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText('DockerUp')).toBeNull();
   });
+
+  it('shows inline Safe Mode unlock prompt on Start/Stop when safeMode=true and invokes onUnlockAndRun', () => {
+    const dockerApp = makeApp({ id: 'docker:web:8080', name: 'Web', status: 'up', source: 'docker' });
+    const onStartStop = vi.fn();
+    const onUnlockAndRun = vi.fn((_label: string, fn: () => void) => fn());
+
+    renderHome({
+      apps: [dockerApp],
+      safeMode: true,
+      onStartStop,
+      onUnlockAndRun,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop Web' }));
+    expect(onStartStop).not.toHaveBeenCalled();
+
+    const unlockBtn = screen.getByRole('button', { name: /Unlock Safe Mode \(5 min\) & Proceed/i });
+    fireEvent.click(unlockBtn);
+
+    expect(onUnlockAndRun).toHaveBeenCalledTimes(1);
+    expect(onUnlockAndRun.mock.calls[0][0]).toBe('Stop Web');
+    expect(onStartStop).toHaveBeenCalledWith(dockerApp, 'stop');
+  });
+
+  it('renders Docker daemon unreachable warning in Attention Strip with CTA and dismiss', () => {
+    const onSelectNav = vi.fn();
+    const onDismissDockerWarning = vi.fn();
+
+    renderHome({
+      apps: [makeApp()],
+      dockerAvailable: false,
+      dockerMessage: 'socket permission denied',
+      onSelectNav,
+      onDismissDockerWarning,
+    });
+
+    const banner = document.querySelector('.attention-banner');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('Docker daemon unreachable');
+    expect(banner?.textContent).toContain('socket permission denied');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check Stacks' }));
+    expect(onSelectNav).toHaveBeenCalledWith('stacks');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(onDismissDockerWarning).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects non-pinned card drag over Pinned section and supports inline density & Services switch', () => {
+    const pinnedApp = makeApp({ id: 'p1', name: 'PinnedOne', pinned: true, category_id: 'monitoring' });
+    const unpinnedApp = makeApp({ id: 'u1', name: 'UnpinnedOne', pinned: false, port: 3005, category_id: 'monitoring' });
+    const onReorderApps = vi.fn();
+    const onSelectNav = vi.fn();
+
+    renderHome({
+      apps: [pinnedApp, unpinnedApp],
+      onReorderApps,
+      onSelectNav,
+    });
+
+    const dataTransfer = {
+      data: {} as Record<string, string>,
+      setData(k: string, v: string) { this.data[k] = v; },
+      getData(k: string) { return this.data[k] || ''; },
+    };
+
+    const monitoringSection = screen.getByRole('region', { name: /Monitoring/i });
+    const unpinnedCard = monitoringSection.querySelector('[data-app-id="u1"]')!;
+    const pinnedSection = screen.getByRole('region', { name: /Pinned/i });
+    const pinnedCard = pinnedSection.querySelector('[data-app-id="p1"]')!;
+
+    fireEvent.dragStart(unpinnedCard, { dataTransfer });
+    fireEvent.dragOver(pinnedCard, { dataTransfer });
+    expect(pinnedCard.classList.contains('is-drop-target')).toBe(false);
+
+    fireEvent.drop(pinnedCard, { dataTransfer });
+    expect(onReorderApps).not.toHaveBeenCalled();
+
+    // Density toggle & Services switch
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    expect(document.querySelector('.home-view')?.getAttribute('data-density')).toBe('compact');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Services view' }));
+    expect(onSelectNav).toHaveBeenCalledWith('services');
+  });
 });

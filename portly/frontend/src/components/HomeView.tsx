@@ -12,8 +12,14 @@ export interface HomeViewProps {
   allApps?: AppItem[];
   categories: Category[];
   conflicts?: ConflictItem[];
+  dockerAvailable?: boolean;
+  dockerMessage?: string;
+  onDismissDockerWarning?: () => void;
   initialLoading?: boolean;
   readOnly?: boolean;
+  safeMode?: boolean;
+  density?: 'comfy' | 'compact';
+  onDensityChange?: (density: 'comfy' | 'compact') => void;
   hasActiveFilters?: boolean;
   sourceFilter?: string;
   statusFilter?: string;
@@ -24,6 +30,7 @@ export interface HomeViewProps {
   onResetFilters?: () => void;
   onTogglePin: (app: AppItem) => void;
   onStartStop?: (app: AppItem, action: 'start' | 'stop') => void;
+  onUnlockAndRun?: (label: string, fn: () => void) => void;
   onOpenDetail: (app: AppItem, tab?: InspectorTab) => void;
   onSelectNav: (nav: string) => void;
   onReorderApps: (orderedIds: string[]) => void;
@@ -34,6 +41,7 @@ export interface HomeViewProps {
 interface DragState {
   appId: string;
   sourceSection: string;
+  pinned: boolean;
 }
 
 function reorderIdList(ids: string[], sourceId: string, targetId: string): string[] | null {
@@ -72,8 +80,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
   allApps,
   categories,
   conflicts = [],
+  dockerAvailable = true,
+  dockerMessage = '',
+  onDismissDockerWarning,
   initialLoading = false,
   readOnly = false,
+  safeMode = false,
+  density: controlledDensity,
+  onDensityChange,
   hasActiveFilters = false,
   sourceFilter: controlledSource,
   statusFilter: controlledStatus,
@@ -84,6 +98,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onResetFilters,
   onTogglePin,
   onStartStop,
+  onUnlockAndRun,
   onOpenDetail,
   onSelectNav,
   onReorderApps,
@@ -92,6 +107,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 }) => {
   const [localSource, setLocalSource] = useState('');
   const [localStatus, setLocalStatus] = useState('');
+  const [localDensity, setLocalDensity] = useState<'comfy' | 'compact'>('comfy');
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [dropTargetCardId, setDropTargetCardId] = useState<string | null>(null);
@@ -101,6 +117,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const isStatusControlled = onStatusFilterChange !== undefined;
   const activeSource = isSourceControlled ? (controlledSource ?? '') : localSource;
   const activeStatus = isStatusControlled ? (controlledStatus ?? '') : localStatus;
+  const activeDensity = controlledDensity ?? localDensity;
 
   const setSource = useCallback(
     (val: string) => {
@@ -116,6 +133,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
       else setLocalStatus(val);
     },
     [onStatusFilterChange],
+  );
+
+  const handleDensityChange = useCallback(
+    (next: 'comfy' | 'compact') => {
+      if (onDensityChange) onDensityChange(next);
+      else setLocalDensity(next);
+    },
+    [onDensityChange],
   );
 
   const handleSelectQuickPill = useCallback(
@@ -177,16 +202,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
         a.tls_days_remaining <= 30,
     );
     const downPinned = scope.filter((a) => a.pinned && a.status === 'down');
+    const dockerDown = dockerAvailable === false;
 
     const hasAny =
       conflictCount > 0 ||
       tlsExpired.length > 0 ||
       tlsExpiring.length > 0 ||
-      downPinned.length > 0;
+      downPinned.length > 0 ||
+      dockerDown;
 
     if (!hasAny) return null;
 
     const parts: string[] = [];
+    if (dockerDown) {
+      parts.push(
+        dockerMessage ? `Docker daemon unreachable (${dockerMessage})` : 'Docker daemon unreachable',
+      );
+    }
     if (conflictCount > 0) {
       parts.push(`${conflictCount} port conflict${conflictCount === 1 ? '' : 's'}`);
     }
@@ -216,11 +248,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return {
       isCritical,
       summary: parts.join(' · '),
+      dockerDown,
       conflictCount,
       tlsTarget,
       downPinnedTarget: downPinned[0] ?? null,
     };
-  }, [allApps, apps, conflicts]);
+  }, [allApps, apps, conflicts, dockerAvailable, dockerMessage]);
 
   const pinnedApps = useMemo(() => {
     return displayedApps
@@ -297,7 +330,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       if ('effectAllowed' in e.dataTransfer) {
         e.dataTransfer.effectAllowed = 'move';
       }
-      setDragState({ appId: app.id, sourceSection: sectionId });
+      setDragState({ appId: app.id, sourceSection: sectionId, pinned: app.pinned });
     },
     [readOnly],
   );
@@ -305,6 +338,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const handleCardDragOver = useCallback(
     (sectionId: string) => (e: React.DragEvent<HTMLElement>, targetApp: AppItem) => {
       if (readOnly) return;
+
+      // Reject non-pinned drops onto Pinned section cards
+      if (
+        sectionId === PINNED_SECTION_ID &&
+        (!dragState || !dragState.pinned || dragState.sourceSection !== PINNED_SECTION_ID)
+      ) {
+        return;
+      }
+
       e.preventDefault();
       if (dragState && dragState.appId === targetApp.id && dragState.sourceSection === sectionId) {
         return;
@@ -319,6 +361,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
     [dragState, dropTargetCardId, readOnly],
   );
 
+  const handleCardDragLeave = useCallback((e: React.DragEvent<HTMLElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDropTargetCardId(null);
+  }, []);
+
   const handleCardDrop = useCallback(
     (sectionId: string, sectionItems: AppItem[]) =>
       (e: React.DragEvent<HTMLElement>, targetApp: AppItem) => {
@@ -328,9 +375,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         const draggedId = e.dataTransfer.getData('text/plain') || dragState?.appId || '';
         const sourceSection = dragState?.sourceSection;
+        const isDraggedPinned =
+          dragState?.pinned ?? Boolean(apps.find((a) => a.id === draggedId)?.pinned);
         clearDragState();
 
         if (!draggedId || draggedId === targetApp.id) return;
+
+        if (sectionId === PINNED_SECTION_ID && (!isDraggedPinned || sourceSection !== PINNED_SECTION_ID)) {
+          return;
+        }
 
         // Reorder within the same section
         const sectionIds = sectionItems.map((a) => a.id);
@@ -351,7 +404,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onMoveCategory(draggedId, sectionId);
         }
       },
-    [clearDragState, dragState, onMoveCategory, onReorderApps, readOnly],
+    [apps, clearDragState, dragState, onMoveCategory, onReorderApps, readOnly],
   );
 
   const handleSectionDragOver = useCallback(
@@ -364,6 +417,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }
     },
     [dragState, dropTargetSection, readOnly],
+  );
+
+  const handleSectionDragLeave = useCallback(
+    (sectionId: string) => (e: React.DragEvent<HTMLElement>) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+      if (dropTargetSection === sectionId) {
+        setDropTargetSection(null);
+      }
+    },
+    [dropTargetSection],
   );
 
   const handleSectionDrop = useCallback(
@@ -384,7 +447,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const isAllActive = !activeSource && !activeStatus;
 
   return (
-    <div className="home-view">
+    <div className="home-view" data-density={activeDensity}>
       {attention && (
         <section
           className={`attention-banner${attention.isCritical ? ' is-danger' : ''}`}
@@ -424,6 +487,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 onClick={() => onOpenDetail(attention.downPinnedTarget!, 'overview')}
               >
                 Inspect {attention.downPinnedTarget.name}
+              </button>
+            )}
+            {attention.dockerDown && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={() => onSelectNav('stacks')}
+              >
+                Check Stacks
+              </button>
+            )}
+            {attention.dockerDown && onDismissDockerWarning && (
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={onDismissDockerWarning}
+              >
+                Dismiss
               </button>
             )}
           </div>
@@ -474,11 +555,38 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
 
-        {effectiveHasFilters && (
-          <button type="button" className="btn-ghost btn-sm" onClick={handleResetAllFilters}>
-            Clear filters
+        <div className="home-filter-pills">
+          {effectiveHasFilters && (
+            <button type="button" className="btn-ghost btn-sm" onClick={handleResetAllFilters}>
+              Clear filters
+            </button>
+          )}
+          <div className="segmented" role="group" aria-label="Card density">
+            <button
+              type="button"
+              className={`segmented-btn${activeDensity === 'comfy' ? ' is-active' : ''}`}
+              aria-pressed={activeDensity === 'comfy'}
+              onClick={() => handleDensityChange('comfy')}
+            >
+              Comfy
+            </button>
+            <button
+              type="button"
+              className={`segmented-btn${activeDensity === 'compact' ? ' is-active' : ''}`}
+              aria-pressed={activeDensity === 'compact'}
+              onClick={() => handleDensityChange('compact')}
+            >
+              Compact
+            </button>
+          </div>
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={() => onSelectNav('services')}
+          >
+            Services view
           </button>
-        )}
+        </div>
       </div>
 
       {initialLoading && apps.length === 0 ? (
@@ -544,6 +652,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       key={`pinned-${app.id}`}
                       app={app}
                       readOnly={readOnly}
+                      safeMode={safeMode}
+                      compact={activeDensity === 'compact'}
                       visibleFields={visibleFields}
                       draggable={!readOnly}
                       isDragging={
@@ -552,15 +662,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       }
                       isDropTarget={
                         dragState?.sourceSection === PINNED_SECTION_ID &&
+                        dragState?.pinned &&
                         dropTargetCardId === app.id
                       }
                       onDragStart={handleCardDragStart(PINNED_SECTION_ID)}
                       onDragOver={handleCardDragOver(PINNED_SECTION_ID)}
-                      onDragLeave={() => setDropTargetCardId(null)}
+                      onDragLeave={handleCardDragLeave}
                       onDrop={handleCardDrop(PINNED_SECTION_ID, pinnedApps)}
                       onDragEnd={clearDragState}
                       onTogglePin={onTogglePin}
                       onStartStop={onStartStop}
+                      onUnlockAndRun={onUnlockAndRun}
                       onOpenDetail={onOpenDetail}
                     />
                   ))}
@@ -579,9 +691,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 className="home-section"
                 aria-label={section.name}
                 onDragOver={handleSectionDragOver(section.id, section.isFallback)}
-                onDragLeave={() => {
-                  if (dropTargetSection === section.id) setDropTargetSection(null);
-                }}
+                onDragLeave={handleSectionDragLeave(section.id)}
                 onDrop={handleSectionDrop(section.id, section.isFallback)}
               >
                 <div className="home-section-header">
@@ -610,6 +720,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         key={app.id}
                         app={app}
                         readOnly={readOnly}
+                        safeMode={safeMode}
+                        compact={activeDensity === 'compact'}
                         visibleFields={visibleFields}
                         draggable={!readOnly}
                         isDragging={
@@ -622,11 +734,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         }
                         onDragStart={handleCardDragStart(section.id)}
                         onDragOver={handleCardDragOver(section.id)}
-                        onDragLeave={() => setDropTargetCardId(null)}
+                        onDragLeave={handleCardDragLeave}
                         onDrop={handleCardDrop(section.id, section.items)}
                         onDragEnd={clearDragState}
                         onTogglePin={onTogglePin}
                         onStartStop={onStartStop}
+                        onUnlockAndRun={onUnlockAndRun}
                         onOpenDetail={onOpenDetail}
                       />
                     ))}

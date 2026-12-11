@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useTelemetry } from '../state/TelemetryContext';
 import type { AppItem } from '../types';
 import { AppIcon } from './AppIcon';
@@ -62,6 +62,8 @@ AppCardMetrics.displayName = 'AppCardMetrics';
 export interface AppCardProps {
   app: AppItem;
   readOnly?: boolean;
+  safeMode?: boolean;
+  compact?: boolean;
   visibleFields?: Record<string, boolean>;
   draggable?: boolean;
   isDragging?: boolean;
@@ -73,6 +75,7 @@ export interface AppCardProps {
   onDragEnd?: (e: React.DragEvent<HTMLElement>, app: AppItem) => void;
   onTogglePin: (app: AppItem) => void;
   onStartStop?: (app: AppItem, action: 'start' | 'stop') => void;
+  onUnlockAndRun?: (label: string, fn: () => void) => void;
   onOpenDetail: (app: AppItem, tab?: InspectorTab) => void;
 }
 
@@ -94,6 +97,8 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
   ({
     app,
     readOnly = false,
+    safeMode = false,
+    compact = false,
     visibleFields = {},
     draggable = false,
     isDragging = false,
@@ -105,8 +110,11 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
     onDragEnd,
     onTogglePin,
     onStartStop,
+    onUnlockAndRun,
     onOpenDetail,
   }) => {
+    const [pendingUnlockAction, setPendingUnlockAction] = useState<'start' | 'stop' | null>(null);
+
     const launchUrl = (app.url_override || app.open_url || '').trim();
     const isWebApp = /^https?:\/\//i.test(launchUrl);
     const statusTone = getStatusTone(app);
@@ -116,8 +124,29 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
     const canControlLifecycle = !readOnly && Boolean(onStartStop) && app.source !== 'host';
     const nextAction: 'start' | 'stop' = app.status === 'down' ? 'start' : 'stop';
 
+    const handleLifecycleClick = () => {
+      if (!onStartStop) return;
+      if (safeMode) {
+        setPendingUnlockAction((prev) => (prev === nextAction ? null : nextAction));
+        return;
+      }
+      onStartStop(app, nextAction);
+    };
+
+    const handleConfirmUnlock = () => {
+      const actionToRun = pendingUnlockAction ?? nextAction;
+      setPendingUnlockAction(null);
+      const actionLabel = `${actionToRun === 'start' ? 'Start' : 'Stop'} ${app.name}`;
+      if (onUnlockAndRun) {
+        onUnlockAndRun(actionLabel, () => onStartStop?.(app, actionToRun));
+      } else {
+        onStartStop?.(app, actionToRun);
+      }
+    };
+
     const cardClasses = [
       'app-card',
+      compact ? 'is-compact' : '',
       isDragging ? 'is-dragging' : '',
       isDropTarget ? 'is-drop-target' : '',
     ]
@@ -137,7 +166,7 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
       >
         <div className="app-card-head">
           <div className="app-card-icon">
-            <AppIcon appId={app.id} name={app.name} source={app.source} size={32} />
+            <AppIcon appId={app.id} name={app.name} source={app.source} size={compact ? 28 : 32} />
           </div>
 
           <div className="app-card-title-wrap">
@@ -223,6 +252,7 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
 
           <span
             className={`status-dot status-dot-${statusTone}`}
+            role="img"
             title={`Status: ${app.status}`}
             aria-label={`Status: ${app.status}`}
           />
@@ -234,13 +264,14 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
             fallbackCpu={app.cpu_percent}
             fallbackRam={app.ram_mb}
             fallbackStatsAge={app.stats_age_sec}
-            hidden={visibleFields.cpuram === false}
+            hidden={compact || visibleFields.cpuram === false}
           />
 
           <div className="app-card-actions">
             <button
               type="button"
-              className={`btn-icon btn-xs is-ghost${app.pinned ? ' badge-accent' : ''}`}
+              className={`btn-icon btn-xs is-ghost${app.pinned ? ' is-pinned' : ''}`}
+              style={app.pinned ? { color: 'var(--accent)' } : undefined}
               aria-label={app.pinned ? `Unpin ${app.name}` : `Pin ${app.name}`}
               aria-pressed={app.pinned}
               title={app.pinned ? 'Unpin' : 'Pin'}
@@ -268,9 +299,17 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
                 type="button"
                 className="btn-icon btn-xs is-ghost"
                 aria-label={nextAction === 'start' ? `Start ${app.name}` : `Stop ${app.name}`}
-                title={nextAction === 'start' ? 'Start' : 'Stop'}
-                onClick={() => onStartStop?.(app, nextAction)}
+                aria-expanded={safeMode ? pendingUnlockAction !== null : undefined}
+                title={
+                  safeMode
+                    ? `Safe Mode locked — click to unlock (5 min) and ${nextAction} ${app.name}`
+                    : nextAction === 'start'
+                      ? 'Start'
+                      : 'Stop'
+                }
+                onClick={handleLifecycleClick}
               >
+                {safeMode && <Icon name="lock" size={10} color="var(--warning)" />}
                 {nextAction === 'start' ? (
                   <svg
                     width="13"
@@ -356,6 +395,26 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
             </button>
           </div>
         </div>
+
+        {safeMode && pendingUnlockAction && (
+          <div className="safe-unlock-popover" role="region" aria-label="Safe mode unlock prompt">
+            <Icon name="lock" size={13} color="var(--warning)" />
+            <button
+              type="button"
+              className="btn-primary btn-xs"
+              onClick={handleConfirmUnlock}
+            >
+              Unlock Safe Mode (5 min) &amp; Proceed
+            </button>
+            <button
+              type="button"
+              className="btn-ghost btn-xs"
+              onClick={() => setPendingUnlockAction(null)}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
       </article>
     );
   },
