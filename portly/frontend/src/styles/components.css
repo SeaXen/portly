@@ -139,11 +139,19 @@
 }
 
 @media (pointer: coarse) {
+  .btn,
   .btn-primary,
   .btn-secondary,
   .btn-ghost,
   .btn-danger,
   .btn-icon {
+    min-height: 40px;
+  }
+
+  .btn-icon,
+  .btn-icon.btn-sm,
+  .btn-icon.btn-xs {
+    min-width: 40px;
     min-height: 40px;
   }
 }
@@ -214,8 +222,8 @@
 .input:focus,
 .select:focus,
 .textarea:focus {
-  outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .input:disabled,
@@ -247,6 +255,7 @@
 
 .search-field:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .search-field input {
@@ -847,6 +856,8 @@
   left: 50%;
   bottom: calc(20px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 24px);
   z-index: var(--z-bulk);
   display: flex;
   align-items: center;

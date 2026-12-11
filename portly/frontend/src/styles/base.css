@@ -263,16 +263,36 @@ button:active:not(:disabled) {
 
 /* Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto;
-    transition-duration: 0.01ms;
-    animation-duration: 0.01ms;
-    animation-iteration-count: 1;
+  :root {
+    --duration-fast: 0.01ms;
+    --duration-drawer: 0.01ms;
   }
 
-  button:active:not(:disabled) {
+  html,
+  body,
+  * {
+    scroll-behavior: auto;
+  }
+
+  .spin,
+  .topbar-live-dot,
+  .skeleton,
+  .status-dot.is-pulsing,
+  .drawer-backdrop,
+  .drawer-panel,
+  .modal-backdrop,
+  .modal-content,
+  .command-palette-backdrop,
+  .command-palette,
+  .confirm-backdrop,
+  .confirm-dialog,
+  .toast,
+  .dropdown-menu {
+    animation: none;
+  }
+
+  button:active:not(:disabled),
+  .accent-swatch-btn.is-active {
     transform: none;
   }
 }
