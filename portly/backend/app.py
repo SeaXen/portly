@@ -1007,6 +1007,35 @@ async def get_logs_endpoint(
     return {"lines": lines, "count": len(lines)}
 
 
+def _find_target_app(app_id: str) -> Optional[Dict[str, Any]]:
+    """Locate an app from the discovery cache or fall back to persistent store metadata."""
+    for a in _cached_apps:
+        if a["id"] == app_id:
+            return a
+    target = store.get_app(app_id)
+    if app_id.startswith("custom:"):
+        ca = store.get_custom_app(app_id[len("custom:"):])
+        if ca:
+            merged = dict(ca)
+            if target:
+                merged.update({k: v for k, v in target.items() if v is not None})
+            merged["id"] = app_id
+            merged.setdefault("source", "custom")
+            return merged
+    return target
+
+
+def _resolve_upstream_host(target_app: Dict[str, Any]) -> str:
+    """Prefer explicit non-wildcard host (e.g. remote custom app) before falling back to bind."""
+    host = (target_app.get("host") or "").strip()
+    if host and host not in ("0.0.0.0", "::"):
+        return host
+    bind = (target_app.get("bind") or "").strip()
+    if bind and bind not in ("0.0.0.0", "::"):
+        return bind
+    return "127.0.0.1"
+
+
 @app.get("/api/apps/{app_id:path}/proxy-config")
 async def get_proxy_config_endpoint(
     app_id: str,
@@ -1014,13 +1043,7 @@ async def get_proxy_config_endpoint(
     domain: Optional[str] = Query(None),
     user: Dict[str, Any] = Depends(require_auth)
 ):
-    target_app = None
-    for a in _cached_apps:
-        if a["id"] == app_id:
-            target_app = a
-            break
-    if not target_app:
-        target_app = store.get_app(app_id)
+    target_app = _find_target_app(app_id)
 
     if not target_app:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"App '{app_id}' not found"})
@@ -1029,7 +1052,7 @@ async def get_proxy_config_endpoint(
     if not port or port <= 0:
         raise HTTPException(status_code=400, detail={"code": "INVALID_PORT", "message": "App does not have an active listening port"})
 
-    host = target_app.get("bind") or target_app.get("host") or "127.0.0.1"
+    host = _resolve_upstream_host(target_app)
     configs_data = proxy_gen.generate_all_proxy_configs(
         name=target_app.get("name", "app"),
         port=port,
@@ -1057,14 +1080,7 @@ async def get_proxy_config_endpoint(
 
 @app.get("/api/apps/{app_id:path}/favicon")
 async def get_app_favicon_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_auth)):
-    target_app = None
-    for a in _cached_apps:
-        if a["id"] == app_id:
-            target_app = a
-            break
-
-    if not target_app:
-        target_app = store.get_app(app_id)
+    target_app = _find_target_app(app_id)
 
     if not target_app:
         svg_data, mime = favicon_module.get_fallback_svg(app_id.split(":")[-1])
@@ -1093,13 +1109,7 @@ async def get_app_favicon_endpoint(app_id: str, user: Dict[str, Any] = Depends(r
 
 @app.get("/api/apps/{app_id:path}/tls")
 async def get_app_tls_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_auth)):
-    target_app = None
-    for a in _cached_apps:
-        if a["id"] == app_id:
-            target_app = a
-            break
-    if not target_app:
-        target_app = store.get_app(app_id)
+    target_app = _find_target_app(app_id)
 
     if not target_app:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"App '{app_id}' not found"})
@@ -1108,7 +1118,7 @@ async def get_app_tls_endpoint(app_id: str, user: Dict[str, Any] = Depends(requi
     if not port or port <= 0:
         raise HTTPException(status_code=400, detail={"code": "INVALID_PORT", "message": "App does not have an active port"})
 
-    host = target_app.get("bind") or target_app.get("host") or "127.0.0.1"
+    host = _resolve_upstream_host(target_app)
     res = await asyncio.to_thread(tls_inspector.inspect_tls_certificate, host, port)
     return res
 
@@ -1204,13 +1214,7 @@ async def reveal_env_endpoint(app_id: str, user: Dict[str, Any] = Depends(requir
 
 @app.get("/api/apps/{app_id:path}")
 async def get_app_detail(app_id: str, user: Dict[str, Any] = Depends(require_auth)):
-    target = None
-    for a in _cached_apps:
-        if a["id"] == app_id:
-            target = a
-            break
-    if not target:
-        target = store.get_app(app_id)
+    target = _find_target_app(app_id)
     if target:
         # Read the last polled snapshot — opening the detail modal must not probe the network.
         latest = store.get_latest_health(app_id)
@@ -1872,12 +1876,16 @@ async def create_or_update_custom_app(data: CustomAppModel, user: Dict[str, Any]
             status_code=400,
             detail={"code": "INVALID_LOG_PATH", "message": f"Log file path '{data.log_file}' is not permitted."}
         )
-    app_id = data.id or f"custom_{int(time.time()*1000)}"
+    raw_id = (data.id or "").strip()
+    if raw_id.startswith("custom:"):
+        raw_id = raw_id[len("custom:"):]
+    app_id = raw_id or f"custom_{int(time.time()*1000)}"
+    host = (data.host or "").strip() or "localhost"
     store.log_audit_event(user=user.get("username", "admin"), action="custom_app_save", target=app_id)
     res = store.upsert_custom_app(
         app_id,
         data.name,
-        data.host,
+        host,
         data.port,
         health_path=data.health_path,
         health_interval=data.health_interval,
@@ -1898,7 +1906,10 @@ async def create_or_update_custom_app(data: CustomAppModel, user: Dict[str, Any]
         except Exception:
             pass
     await refresh_discovery()
-    return res
+    res_copy = dict(res)
+    if isinstance(res_copy.get("env"), dict):
+        res_copy["env"] = mask_sensitive_env(res_copy["env"])
+    return res_copy
 
 
 @app.delete("/api/custom-apps/{app_id:path}")

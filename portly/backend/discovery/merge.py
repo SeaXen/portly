@@ -9,6 +9,17 @@ from portly.backend.discovery.host import discover_host_ports
 from portly.backend.store import Store
 
 
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "::", "")
+
+
+def _is_local_host(host: Optional[str]) -> bool:
+    """Return True when host refers to a local loopback or wildcard interface."""
+    if host is None:
+        return True
+    norm = str(host).strip().lower().strip("[]")
+    return norm in _LOCAL_HOSTS
+
+
 def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Discovers all sources, merges them according to merge rules,
@@ -57,15 +68,25 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
             custom_status = "up" if latest.get("ok") else "down"
             latency_ms = float(latest.get("latency_ms", 0.0))
 
+        raw_host = ca.get("host")
+        host_val = raw_host.strip() if isinstance(raw_host, str) else ""
+        is_local = _is_local_host(host_val)
+        host_display = host_val or "localhost"
+        if is_local:
+            host_norm = host_val.lower().strip("[]")
+            bind_val = "0.0.0.0" if host_norm in ("0.0.0.0", "::") else "127.0.0.1"
+        else:
+            bind_val = host_display
+
         custom_apps.append({
             "id": app_id,
             "source": "custom",
             "name": ca["name"],
             "process_name": ca["name"],
             "port": ca["port"],
-            "host": ca.get("host", "localhost"),
-            "proto": "tcp",
-            "bind": "127.0.0.1" if ca.get("host") in ("localhost", "127.0.0.1") else "0.0.0.0",
+            "host": host_display,
+            "proto": (ca.get("proto") or "tcp").lower(),
+            "bind": bind_val,
             "status": custom_status,
             "latency_ms": latency_ms,
             "health_path": ca.get("health_path", "/health"),
@@ -85,13 +106,62 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
             "created_at": ca.get("created_at", time.time()),
         })
 
+    # Reconcile local custom apps with matching host listeners on (port, proto)
+    # so they inherit live PID/CPU/RAM/uptime/status without creating false conflicts.
+    reconciled_host_indices: Set[int] = set()
+    for ca_item in custom_apps:
+        if not _is_local_host(ca_item.get("host")):
+            continue
+        ca_port = ca_item.get("port", 0)
+        if ca_port <= 0:
+            continue
+        ca_proto = (ca_item.get("proto") or "tcp").lower()
+        ca_bind = ca_item.get("bind", "127.0.0.1")
+
+        matched_idx: Optional[int] = None
+        for idx, h in enumerate(filtered_host):
+            if idx in reconciled_host_indices:
+                continue
+            if h.get("port") != ca_port:
+                continue
+            if (h.get("proto") or "tcp").lower() != ca_proto:
+                continue
+            h_bind = h.get("bind")
+            if not _is_local_host(h_bind):
+                continue
+            if h_bind == ca_bind:
+                matched_idx = idx
+                break
+            if matched_idx is None:
+                matched_idx = idx
+
+        if matched_idx is not None:
+            reconciled_host_indices.add(matched_idx)
+            h = filtered_host[matched_idx]
+            if h.get("pid") is not None:
+                ca_item["pid"] = h["pid"]
+            if h.get("worker_pids") is not None:
+                ca_item["worker_pids"] = h["worker_pids"]
+            for metric in ("cpu_percent", "ram_mb", "uptime_sec", "stats_age_sec"):
+                if metric in h:
+                    ca_item[metric] = h[metric]
+            if h.get("bind"):
+                ca_item["bind"] = h["bind"]
+            ca_item["status"] = h.get("status") or "up"
+
+    remaining_host = [
+        h for idx, h in enumerate(filtered_host) if idx not in reconciled_host_indices
+    ]
+
     # Combine all raw discovered apps
-    all_raw = docker_apps + filtered_host + custom_apps
+    all_raw = docker_apps + remaining_host + custom_apps
 
     # 3. Conflict Detection:
     # If two different apps claim the same host port on the same protocol with overlapping binds, mark conflict
     port_proto_to_apps: Dict[Tuple[int, str], List[Dict[str, Any]]] = {}
     for app in all_raw:
+        if app.get("source") == "custom" and not _is_local_host(app.get("host")):
+            continue
         port = app.get("port", 0)
         if port <= 0:
             continue
@@ -167,16 +237,21 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
         # URL Construction
         port = item.get("port", 0)
         bind = item.get("bind", "127.0.0.1")
+        item_host = (item.get("host") or "").strip()
         has_custom_url = bool(url_override)
         if url_override:
             open_url = url_override
+        elif port <= 0:
+            open_url = ""
+        elif item_host and not _is_local_host(item_host):
+            url_host = f"[{item_host}]" if ":" in item_host and not item_host.startswith("[") else item_host
+            open_url = f"http://{url_host}:{port}"
+        elif public_host:
+            open_url = f"http://{public_host}:{port}"
+        elif bind in ("127.0.0.1", "0.0.0.0", "::", "::1", None, ""):
+            open_url = f"http://localhost:{port}"
         else:
-            if public_host:
-                open_url = f"http://{public_host}:{port}" if port > 0 else ""
-            elif bind in ("127.0.0.1", "0.0.0.0", "::", "::1", None, ""):
-                open_url = f"http://localhost:{port}" if port > 0 else ""
-            else:
-                open_url = f"http://{bind}:{port}" if port > 0 else ""
+            open_url = f"http://{bind}:{port}"
 
         # Local only badge if bound strictly to 127.0.0.1
         local_only = (bind == "127.0.0.1")

@@ -237,11 +237,19 @@ def fetch_or_generate_app_icon(app: Dict[str, Any], cache_dir: str) -> Tuple[byt
 
     # If app is bound to HTTP port, attempt probing /favicon.ico or root HTML
     port = app.get("port")
-    bind = app.get("bind") or "127.0.0.1"
-    host = "127.0.0.1" if bind in ("0.0.0.0", "::", "127.0.0.1", "localhost") else bind
+    raw_host = (app.get("host") or "").strip()
+    bind = (app.get("bind") or "").strip()
+    local_binds = ("0.0.0.0", "::", "::1", "127.0.0.1", "localhost", "")
+    if raw_host and raw_host.lower().strip("[]") not in local_binds:
+        host = raw_host
+    elif bind and bind.lower().strip("[]") not in local_binds:
+        host = bind
+    else:
+        host = "127.0.0.1"
 
     if port and port > 0:
-        base_url = f"http://{host}:{port}"
+        url_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        base_url = f"http://{url_host}:{port}"
         # 1. Direct /favicon.ico probe
         fav_url = f"{base_url}/favicon.ico"
         res = fetch_favicon_from_url(fav_url)

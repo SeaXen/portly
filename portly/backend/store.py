@@ -8,7 +8,7 @@ import os
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("portly.store")
 
@@ -596,11 +596,31 @@ class Store:
             d["start_on_boot"] = bool(d.get("start_on_boot"))
             return d
 
+    def _resolve_masked_custom_app_secrets(
+        self,
+        conn: sqlite3.Connection,
+        app_id: str,
+        env_in: Dict[str, Any],
+        headers_in: Dict[str, Any],
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Preserve stored env/custom_headers values when incoming entries are masked as '********'."""
+        if any(v == "********" for v in env_in.values()) or any(v == "********" for v in headers_in.values()):
+            cur = conn.execute("SELECT env_json, custom_headers FROM custom_apps WHERE id = ?", (app_id,))
+            row = cur.fetchone()
+            old_env = json.loads(row["env_json"] or "{}") if row else {}
+            old_hdr = json.loads(row["custom_headers"] or "{}") if row else {}
+            env_in = {k: (old_env.get(k, v) if v == "********" else v) for k, v in env_in.items()}
+            headers_in = {k: (old_hdr.get(k, v) if v == "********" else v) for k, v in headers_in.items()}
+        return env_in, headers_in
+
     def upsert_custom_app(self, app_id: str, name: str, host: str, port: int, **kwargs) -> Dict[str, Any]:
         with self._get_connection() as conn:
             now = time.time()
-            env_json = json.dumps(kwargs.get("env", {}))
-            headers_json = json.dumps(kwargs.get("custom_headers", {}))
+            env_in = dict(kwargs.get("env") or {})
+            headers_in = dict(kwargs.get("custom_headers") or {})
+            env_in, headers_in = self._resolve_masked_custom_app_secrets(conn, app_id, env_in, headers_in)
+            env_json = json.dumps(env_in)
+            headers_json = json.dumps(headers_in)
             expected_status = kwargs.get("expected_status", "200,204,301,302")
             conn.execute("""
                 INSERT INTO custom_apps (
@@ -1067,13 +1087,7 @@ class Store:
                 env_in = ca.get("env") or {}
                 headers_in = ca.get("custom_headers") or {}
                 # Masked backups ("********") keep the existing secret on restore.
-                if any(v == "********" for v in env_in.values()) or any(v == "********" for v in headers_in.values()):
-                    cur = conn.execute("SELECT env_json, custom_headers FROM custom_apps WHERE id = ?", (ca["id"],))
-                    row = cur.fetchone()
-                    old_env = json.loads(row["env_json"] or "{}") if row else {}
-                    old_hdr = json.loads(row["custom_headers"] or "{}") if row else {}
-                    env_in = {k: (old_env.get(k, v) if v == "********" else v) for k, v in env_in.items()}
-                    headers_in = {k: (old_hdr.get(k, v) if v == "********" else v) for k, v in headers_in.items()}
+                env_in, headers_in = self._resolve_masked_custom_app_secrets(conn, ca["id"], env_in, headers_in)
                 env_json = json.dumps(env_in)
                 headers_json = json.dumps(headers_in)
                 log_file = ca.get("log_file")
