@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AppDetail } from '../components/AppDetail';
 import { EmptyState } from '../components/EmptyState';
-import { useToast } from '../components/Toast';
 import '../styles/layouts/split.css';
 import { AppGlyph } from './AppGlyph';
 import { statusAriaLabel } from './AppTile';
 import DockLayout from './DockLayout';
-import type { AppGroup, LayoutProps } from './types';
+import type { LayoutProps } from './types';
 
 const SPLIT_SEL_KEY = 'portly.split.sel';
 
@@ -47,16 +47,18 @@ export const SplitLayout: React.FC<LayoutProps> = (props) => {
 
 const SplitDesktop: React.FC<LayoutProps> = ({
   groups,
+  categories = [],
   onOpen,
   onSelect,
   onTogglePin,
-  onStart,
-  onStop,
-  onRestart,
   initialLoading = false,
   onResetFilters,
+  safeMode = true,
+  readOnly = false,
+  onRefreshApps,
+  onUnlockAndRun,
+  onAdoptApp,
 }) => {
-  const { success, error } = useToast();
   const [tab, setTab] = useState<SplitTab>('all');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(() => readStoredSelection());
@@ -129,115 +131,6 @@ const SplitDesktop: React.FC<LayoutProps> = ({
       e.preventDefault();
       onOpen(activeGroup);
     }
-  };
-
-  const renderDetailPane = (group: AppGroup) => {
-    const { primary, apps, status } = group;
-    const isWeb = primary.is_web !== false && Boolean(primary.open_url);
-    const startable = primary.source === 'docker' || Boolean(primary.start_cmd);
-    const stoppable = primary.source === 'docker' || Boolean(primary.stop_cmd) || Boolean(primary.pid);
-    const host =
-      primary.host ||
-      (primary.bind && primary.bind !== '0.0.0.0' && primary.bind !== '::' ? primary.bind : 'localhost');
-    const addr = primary.port > 0 ? `${host}:${primary.port}` : host;
-
-    const handleCopy = async () => {
-      try {
-        await navigator.clipboard?.writeText(addr);
-        success(`Copied ${addr}`);
-      } catch {
-        error('Could not copy address');
-      }
-    };
-
-    return (
-      <aside className="split-detail-pane" aria-label="Selected app details">
-        <div className="split-detail-header">
-          <AppGlyph
-            name={group.name}
-            icon={primary.icon}
-            appId={primary.id}
-            tryFavicon={primary.is_web === true}
-            size={56}
-            radius={14}
-          />
-          <div>
-            <h2 className="split-detail-title">{group.name}</h2>
-            <div className="split-detail-meta">
-              <span
-                className={`tile-dot is-${status}`}
-                role="img"
-                aria-label={statusAriaLabel(status, primary.health_latency_ms)}
-              />
-              <span>{statusAriaLabel(status, primary.health_latency_ms)}</span>
-              <span>·</span>
-              <span>{primary.source}</span>
-              {apps.length > 1 && <span>· {apps.length} ports</span>}
-            </div>
-          </div>
-        </div>
-
-        <div className="split-detail-actions">
-          {isWeb ? (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpen(group)}>
-              Open
-            </button>
-          ) : (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void handleCopy()}>
-              Copy address
-            </button>
-          )}
-          {status === 'down' && startable && onStart && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onStart(group)}>
-              Start
-            </button>
-          )}
-          {status === 'up' && stoppable && onRestart && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onRestart(group)}>
-              Restart
-            </button>
-          )}
-          {status === 'up' && stoppable && onStop && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onStop(group)}>
-              Stop
-            </button>
-          )}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onTogglePin(group)}>
-            {primary.pinned ? 'Unpin' : 'Pin'}
-          </button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSelect(group)}>
-            Full inspector
-          </button>
-        </div>
-
-        <div className="split-detail-stats">
-          <div className="split-stat">
-            <div className="split-stat-label">Endpoint</div>
-            <div className="split-stat-value">{addr}</div>
-          </div>
-          <div className="split-stat">
-            <div className="split-stat-label">CPU</div>
-            <div className="split-stat-value">
-              {typeof primary.cpu_percent === 'number' ? `${primary.cpu_percent.toFixed(1)}%` : '—'}
-            </div>
-          </div>
-          <div className="split-stat">
-            <div className="split-stat-label">Memory</div>
-            <div className="split-stat-value">
-              {typeof primary.ram_mb === 'number' ? `${Math.round(primary.ram_mb)} MB` : '—'}
-            </div>
-          </div>
-          <div className="split-stat">
-            <div className="split-stat-label">Ports</div>
-            <div className="split-stat-value">
-              {apps
-                .map((a) => (a.port > 0 ? `:${a.port}` : '—'))
-                .join(', ')}
-            </div>
-          </div>
-        </div>
-      </aside>
-    );
   };
 
   return (
@@ -329,7 +222,23 @@ const SplitDesktop: React.FC<LayoutProps> = ({
         </div>
       </section>
 
-      {activeGroup && renderDetailPane(activeGroup)}
+      {activeGroup && (
+        <aside className="split-detail-pane" aria-label="Selected app details">
+          <AppDetail
+            appId={activeGroup.primary.id}
+            apps={activeGroup.apps}
+            mode="pane"
+            categories={categories}
+            safeMode={safeMode}
+            readOnly={readOnly}
+            onClose={() => onSelect(activeGroup)}
+            onRefreshApps={onRefreshApps ?? (() => {})}
+            onUnlockAndRun={onUnlockAndRun}
+            onAdoptApp={onAdoptApp}
+            onTogglePin={(a) => onTogglePin({ ...activeGroup, primary: a })}
+          />
+        </aside>
+      )}
     </div>
   );
 };

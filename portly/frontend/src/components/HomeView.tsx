@@ -40,6 +40,8 @@ export interface HomeViewProps {
   onReorderApps: (orderedIds: string[]) => void;
   onMoveCategory: (appId: string, categoryId: string) => void;
   onAddApp?: () => void;
+  onRefreshApps?: () => void;
+  onAdoptApp?: (app: AppItem) => void;
 }
 
 const HomeSkeleton: React.FC = () => (
@@ -58,6 +60,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDismissDockerWarning,
   initialLoading = false,
   readOnly = false,
+  safeMode = true,
   density = 'compact',
   onDensityChange,
   layout = 'd',
@@ -70,8 +73,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onResetFilters,
   onTogglePin,
   onStartStop,
+  onUnlockAndRun,
   onOpenDetail,
   onSelectNav,
+  onRefreshApps,
+  onAdoptApp,
 }) => {
   const telemetryCtx = useOptionalTelemetry();
   const [localSource, setLocalSource] = useState('');
@@ -268,6 +274,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
           density={density}
           initialLoading={initialLoading}
           onResetFilters={onResetFilters}
+          safeMode={safeMode}
+          readOnly={readOnly}
+          onRefreshApps={onRefreshApps}
+          onUnlockAndRun={onUnlockAndRun}
+          onAdoptApp={onAdoptApp}
         />
       </Suspense>
     </div>

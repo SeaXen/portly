@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import type { InspectorTab } from './components/AppCard';
 import { HomeView } from './components/HomeView';
@@ -8,6 +8,7 @@ import type { SavedViewPayload } from './components/ServicesToolbar';
 import { Sidebar } from './components/Sidebar';
 import { useToast } from './components/Toast';
 import { TopBar } from './components/TopBar';
+import { useAppRoute } from './hooks/useAppRoute';
 import { useFocusTrap } from './hooks/useFocusTrap';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePortlyFilters } from './hooks/usePortlyFilters';
@@ -31,9 +32,7 @@ const ServicesToolbar = lazy(() =>
   import('./components/ServicesToolbar').then((m) => ({ default: m.ServicesToolbar })),
 );
 const TableView = lazy(() => import('./components/TableView').then((m) => ({ default: m.TableView })));
-const AppDetailDrawer = lazy(() =>
-  import('./components/inspector/AppDetailDrawer').then((m) => ({ default: m.AppDetailDrawer })),
-);
+const AppDetail = lazy(() => import('./components/AppDetail').then((m) => ({ default: m.AppDetail })));
 const BoardView = lazy(() => import('./components/BoardView').then((m) => ({ default: m.BoardView })));
 const ConflictsView = lazy(() =>
   import('./components/ConflictsView').then((m) => ({ default: m.ConflictsView })),
@@ -109,7 +108,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Overlays
-  const [detailAppId, setDetailAppId] = useState<string | null>(null);
+  const { appId: detailAppId, open: openAppRoute, close: closeAppRoute } = useAppRoute();
   const [detailInitialTab, setDetailInitialTab] = useState<InspectorTab>('overview');
   const [showAddApp, setShowAddApp] = useState(false);
   const [adoptingApp, setAdoptingApp] = useState<AppItem | null>(null);
@@ -211,8 +210,8 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     setShowSystemDrawer(false);
     setShowUserManagement(false);
     setShowCatModal(false);
-    setDetailAppId(null);
-  }, []);
+    if (detailAppId) closeAppRoute();
+  }, [detailAppId, closeAppRoute]);
 
   useKeyboardShortcuts({
     onToggleCommandPalette: () => setShowCommandPalette((p) => !p),
@@ -240,10 +239,13 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     }
   }, [readOnly, scanning, refresh, success, error]);
 
-  const handleOpenDetail = useCallback((app: AppItem, tab: InspectorTab = 'overview') => {
-    setDetailInitialTab(tab);
-    setDetailAppId(app.id);
-  }, []);
+  const handleOpenDetail = useCallback(
+    (app: AppItem, tab: InspectorTab = 'overview') => {
+      setDetailInitialTab(tab);
+      openAppRoute(app.id);
+    },
+    [openAppRoute],
+  );
 
   const handleAdoptApp = useCallback(async (app: AppItem) => {
     let enriched = app;
@@ -457,11 +459,6 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     }
   };
 
-  const detailApp = useMemo(
-    () => (detailAppId ? apps.find((a) => a.id === detailAppId) ?? null : null),
-    [apps, detailAppId],
-  );
-
   const pageTitle = NAV_TITLES[activeNav] ?? 'Home';
 
   return (
@@ -581,13 +578,16 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
               onResetFilters={filters.resetFilters}
               onTogglePin={handleTogglePin}
               onStartStop={handleStartStop}
-              onUnlockAndRun={(label, fn) => {
-              safeModeHook.requestAction(label, fn);
-            }}
+              onUnlockAndRun={async (_label, fn) => {
+                const ok = await safeModeHook.toggleSafeMode(false, 300);
+                if (ok) await fn();
+              }}
               onOpenDetail={handleOpenDetail}
               onSelectNav={handleSelectNav}
               onReorderApps={reorderApps}
               onMoveCategory={handleMoveCategory}
+              onRefreshApps={() => void refresh()}
+              onAdoptApp={handleAdoptApp}
               onAddApp={() => {
                 setAdoptingApp(null);
                 setShowAddApp(true);
@@ -779,17 +779,19 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
 
       {/* Overlays */}
       <Suspense fallback={null}>
-        {detailApp && (
-          <AppDetailDrawer
-            app={detailApp}
+        {detailAppId && (!initialLoading || apps.some((a) => a.id === detailAppId)) && (
+          <AppDetail
+            appId={detailAppId}
+            apps={apps}
             initialTab={detailInitialTab}
-            onClose={() => setDetailAppId(null)}
+            onClose={closeAppRoute}
             categories={categories}
             safeMode={safeModeHook.safeMode}
             readOnly={readOnly}
             onRefreshApps={() => void refresh()}
-            onUnlockAndRun={(label, fn) => {
-              safeModeHook.requestAction(label, fn);
+            onUnlockAndRun={async (_label, fn) => {
+              const ok = await safeModeHook.toggleSafeMode(false, 300);
+              if (ok) await fn();
             }}
             onAdoptApp={handleAdoptApp}
             onTogglePin={handleTogglePin}

@@ -368,9 +368,9 @@ describe('AppDetailDrawer & AddAppModal (Task 13)', () => {
       </div>,
     );
 
-    expect(await screen.findByText('2.5%')).toBeTruthy();
-    expect(screen.getByText('128 MB')).toBeTruthy();
-    expect(screen.getByText('Upstream timeout')).toBeTruthy();
+    expect(await screen.findByText('Upstream timeout')).toBeTruthy();
+    expect(screen.getAllByText('2.5%').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('128 MB').length).toBeGreaterThan(0);
     expect(container.querySelector('.inspector-sparkline-svg polyline')).toBeNull();
 
     fireEvent.click(screen.getByRole('tab', { name: /History/i }));

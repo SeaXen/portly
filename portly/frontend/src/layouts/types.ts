@@ -32,4 +32,9 @@ export interface LayoutProps {
   density: 'comfy' | 'compact';
   initialLoading?: boolean;
   onResetFilters?: () => void;
+  safeMode?: boolean;
+  readOnly?: boolean;
+  onRefreshApps?: () => void;
+  onUnlockAndRun?: (label: string, action: () => void | Promise<void>) => void | Promise<void>;
+  onAdoptApp?: (app: AppItem) => void;
 }
