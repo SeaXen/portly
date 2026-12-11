@@ -1019,7 +1019,8 @@ async def poll_health_and_tls_once(
     last_tls_check: Dict[str, float],
     tls_interval: float = 300.0,
 ) -> None:
-    """Run one non-blocking cycle of custom-app health checks and TLS cert caching."""
+    """Run one non-blocking cycle of custom-app health checks, process reaping, and TLS cert caching."""
+    process_actions.reap_exited_processes()
     now = time.time()
     custom_apps = store.get_custom_apps()
     overrides = store.get_all_app_overrides()
@@ -1047,10 +1048,21 @@ async def poll_health_and_tls_once(
                 return await asyncio.to_thread(check_app_health, ca)
 
         results = await asyncio.gather(*(_bounded_check(ca) for _, ca in due_apps))
+        health_batch = []
         for (app_id, _), res in zip(due_apps, results):
             last_check[app_id] = now
             if res:
-                store.record_health(app_id, bool(res.get("ok", False)), float(res.get("latency_ms", 0.0)))
+                ok = bool(res.get("ok", False))
+                health_batch.append({
+                    "app_id": app_id,
+                    "ok": ok,
+                    "latency_ms": float(res.get("latency_ms", 0.0)),
+                    "status": res.get("status") or ("up" if ok else "down"),
+                    "http_code": res["http_code"] if "http_code" in res else (res.get("code") or 0),
+                    "error": res.get("error") or res.get("message") or "",
+                })
+        if health_batch:
+            store.record_health_batch(health_batch)
 
     tls_candidates: Dict[str, Dict[str, Any]] = {}
     for item in list(_cached_apps):
@@ -1290,21 +1302,27 @@ async def get_app_detail(app_id: str, user: Dict[str, Any] = Depends(require_aut
     if target:
         # Read the last polled snapshot — opening the detail modal must not probe the network.
         latest = store.get_latest_health(app_id)
-        health = (
-            {
-                "status": "up" if latest["ok"] else "down",
+        if latest:
+            latest_status = latest.get("status") or ("up" if latest["ok"] else "down")
+            latest_code = latest.get("http_code") or 0
+            if latest["ok"] and not latest_code:
+                latest_code = 200
+            health = {
+                "status": latest_status,
                 "ok": latest["ok"],
                 "latency_ms": latest["latency_ms"],
-                "code": 200 if latest["ok"] else 0,
+                "code": latest_code,
+                "error": latest.get("error") or "",
             }
-            if latest
-            else {
-                "status": target.get("health", "unknown"),
-                "ok": target.get("health") == "up",
+        else:
+            target_health = target.get("health") or "unknown"
+            health = {
+                "status": target_health,
+                "ok": target_health in ("up", "healthy"),
                 "latency_ms": 0.0,
                 "code": 0,
+                "error": "",
             }
-        )
         history = store.get_health_history(app_id, limit=30)
 
         # Inspect details if docker non-blocking
@@ -1962,7 +1980,7 @@ async def list_custom_apps(user: Dict[str, Any] = Depends(require_auth)):
 
 @app.post("/api/custom-apps")
 async def create_or_update_custom_app(data: CustomAppModel, user: Dict[str, Any] = Depends(require_admin)):
-    if data.log_file and not process_actions._is_safe_log_path(data.log_file):
+    if data.log_file and not process_actions._is_safe_log_path(data.log_file, workdir=data.workdir):
         raise HTTPException(
             status_code=400,
             detail={"code": "INVALID_LOG_PATH", "message": f"Log file path '{data.log_file}' is not permitted."}

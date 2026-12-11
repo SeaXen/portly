@@ -57,9 +57,13 @@ def _get_allowed_log_roots(workdir: Optional[str] = None) -> List[str]:
         if os.path.isdir(logs_dir):
             roots.append(os.path.realpath(logs_dir))
 
-    # 3. Workdir of the app if valid
+    # 3. Workdir of the app if valid and not a sensitive OS root
     if workdir and os.path.isdir(workdir):
-        roots.append(os.path.realpath(workdir))
+        real_workdir = os.path.realpath(workdir)
+        blocked_workdirs = ("/etc", "/root", "/bin", "/sbin", "/boot", "/proc", "/sys", "/dev", "/lib", "/lib64")
+        norm_wd = real_workdir.lower().replace("\\", "/")
+        if not any(norm_wd == b or norm_wd.startswith(b + "/") for b in blocked_workdirs):
+            roots.append(real_workdir)
 
     # 4. Standard OS log directories
     if platform.system() != "Windows":
@@ -82,6 +86,15 @@ def _get_allowed_log_roots(workdir: Optional[str] = None) -> List[str]:
     return roots
 
 
+def _resolve_log_path(path: str, workdir: Optional[str] = None) -> str:
+    """Resolve relative log paths against workdir while leaving absolute/Windows-drive paths intact."""
+    clean = path.replace("\\", os.sep)
+    has_drive = len(clean) >= 2 and clean[1] == ":" and clean[0].isalpha()
+    if workdir and not os.path.isabs(clean) and not has_drive and not clean.startswith(("/", "\\")):
+        return os.path.join(workdir, clean)
+    return clean
+
+
 def _is_safe_log_path(path: str, workdir: Optional[str] = None) -> bool:
     """
     Validates log path using an allowlist of permitted directories,
@@ -93,7 +106,8 @@ def _is_safe_log_path(path: str, workdir: Optional[str] = None) -> bool:
         return False
 
     try:
-        norm_path = os.path.abspath(os.path.realpath(path.replace("\\", os.sep)))
+        candidate = _resolve_log_path(path, workdir=workdir)
+        norm_path = os.path.abspath(os.path.realpath(candidate))
         lower = norm_path.lower().replace("\\", "/")
 
         # Block credential & secret file patterns anywhere
@@ -165,12 +179,43 @@ def _pid_alive(pid: int, started: Optional[float]) -> bool:
         return False
 
 
-def _read_output_stream(app_id: str, proc: subprocess.Popen, log_file: Optional[str] = None):
-    log_fp = None
-    if log_file and _is_safe_log_path(log_file):
+def _reap_exited_locked() -> List[str]:
+    """Poll and remove exited child Popen handles from _running_processes. Caller must hold _lock."""
+    reaped: List[str] = []
+    for aid, proc in list(_running_processes.items()):
         try:
-            os.makedirs(os.path.dirname(os.path.abspath(log_file)), exist_ok=True)
-            log_fp = open(log_file, "a", encoding="utf-8", errors="replace")
+            if proc.poll() is not None:
+                _running_processes.pop(aid, None)
+                stdout = getattr(proc, "stdout", None)
+                if stdout:
+                    try:
+                        stdout.close()
+                    except Exception:
+                        pass
+                reaped.append(aid)
+        except Exception:
+            pass
+    return reaped
+
+
+def reap_exited_processes() -> List[str]:
+    """Reap all exited child Popen handles from _running_processes."""
+    with _lock:
+        return _reap_exited_locked()
+
+
+def _read_output_stream(
+    app_id: str,
+    proc: subprocess.Popen,
+    log_file: Optional[str] = None,
+    workdir: Optional[str] = None,
+):
+    log_fp = None
+    if log_file and _is_safe_log_path(log_file, workdir=workdir):
+        try:
+            resolved_log = _resolve_log_path(log_file, workdir=workdir)
+            os.makedirs(os.path.dirname(os.path.abspath(resolved_log)), exist_ok=True)
+            log_fp = open(resolved_log, "a", encoding="utf-8", errors="replace")
         except Exception as e:
             logger.warning(f"Failed to open log file {log_file}: {e}")
 
@@ -196,6 +241,25 @@ def _read_output_stream(app_id: str, proc: subprocess.Popen, log_file: Optional[
                 log_fp.close()
             except Exception:
                 pass
+        stdout = getattr(proc, "stdout", None)
+        if stdout:
+            try:
+                stdout.close()
+            except Exception:
+                pass
+        wait_fn = getattr(proc, "wait", None)
+        try:
+            if proc.poll() is None and callable(wait_fn):
+                wait_fn(timeout=0.5)
+        except Exception:
+            pass
+        try:
+            if proc.poll() is not None:
+                with _lock:
+                    if _running_processes.get(app_id) is proc:
+                        _running_processes.pop(app_id, None)
+        except Exception:
+            pass
 
 
 def run_custom_update(app_id: str, store: Store, actor: str = "system") -> Dict[str, Any]:
@@ -255,6 +319,7 @@ def start_custom_app(app_id: str, store: Store, actor: str = "system", internal:
         workdir = None
 
     with _lock:
+        _reap_exited_locked()
         # Check if already running
         existing = _running_processes.get(app_id)
         if existing and existing.poll() is None:
@@ -303,7 +368,7 @@ def start_custom_app(app_id: str, store: Store, actor: str = "system", internal:
     # Launch log reader thread
     t = threading.Thread(
         target=_read_output_stream,
-        args=(app_id, proc, custom_app.get("log_file")),
+        args=(app_id, proc, custom_app.get("log_file"), workdir),
         daemon=True,
         name=f"log-reader-{clean_id}"
     )
@@ -323,6 +388,7 @@ def stop_custom_app(app_id: str, store: Store, actor: str = "system") -> Dict[st
     stop_cmd = custom_app.get("stop_cmd") if custom_app else None
 
     with _lock:
+        _reap_exited_locked()
         proc = _running_processes.pop(app_id, None)
 
     kill_target = proc if (proc and proc.poll() is None) else None
@@ -407,12 +473,13 @@ def get_custom_app_logs(app_id: str, store: Store, tail: int = 500) -> List[str]
         workdir = custom_app.get("workdir")
         if not _is_safe_log_path(path, workdir=workdir):
             return [f"Access denied: Log file path '{path}' is not within an allowed directory."]
-        if os.path.isfile(path):
+        resolved_path = _resolve_log_path(path, workdir=workdir)
+        if os.path.isfile(resolved_path):
             try:
-                size = os.path.getsize(path)
+                size = os.path.getsize(resolved_path)
                 # Seek tail of file to avoid reading large files into memory
                 read_size = min(size, 524288)  # Read up to last 512 KB
-                with open(path, "rb") as f:
+                with open(resolved_path, "rb") as f:
                     if size > read_size:
                         f.seek(size - read_size)
                     content = f.read().decode("utf-8", errors="replace")

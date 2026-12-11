@@ -167,7 +167,10 @@ class Store:
                 app_id TEXT NOT NULL,
                 ts REAL NOT NULL,
                 ok INTEGER NOT NULL,
-                latency_ms REAL NOT NULL
+                latency_ms REAL NOT NULL,
+                status TEXT DEFAULT 'up',
+                http_code INTEGER DEFAULT 0,
+                error TEXT DEFAULT ''
             );
             """)
 
@@ -422,6 +425,19 @@ class Store:
                 if "managed_pid_started" not in ca_cols:
                     conn.execute("ALTER TABLE custom_apps ADD COLUMN managed_pid_started REAL;")
                 conn.execute("PRAGMA user_version = 5;")
+                conn.commit()
+
+            if current_ver < 6:
+                cur = conn.execute("PRAGMA table_info(health_history);")
+                hh_cols = [c["name"] for c in cur.fetchall()]
+                if "status" not in hh_cols:
+                    conn.execute("ALTER TABLE health_history ADD COLUMN status TEXT DEFAULT 'up';")
+                    conn.execute("UPDATE health_history SET status = 'down' WHERE ok = 0 AND (status IS NULL OR status = 'up');")
+                if "http_code" not in hh_cols:
+                    conn.execute("ALTER TABLE health_history ADD COLUMN http_code INTEGER DEFAULT 0;")
+                if "error" not in hh_cols:
+                    conn.execute("ALTER TABLE health_history ADD COLUMN error TEXT DEFAULT '';")
+                conn.execute("PRAGMA user_version = 6;")
                 conn.commit()
 
     def set_custom_app_pid(self, app_id: str, pid, started):
@@ -764,50 +780,125 @@ class Store:
         return self.upsert_app_override(app_id, **kwargs)
 
     # Health history
-    def record_health(self, app_id: str, ok: bool, latency_ms: float, max_history: int = 200):
+    @staticmethod
+    def _normalize_health_entry(
+        app_id: str,
+        ok: bool,
+        latency_ms: float,
+        status: Optional[str] = None,
+        http_code: int = 0,
+        error: str = "",
+    ) -> Tuple[str, int, float, str, int, str]:
+        ok_bool = bool(ok)
+        norm_status = str(status).strip().lower() if status else ("up" if ok_bool else "down")
+        if norm_status not in ("up", "degraded", "down"):
+            norm_status = "up" if ok_bool else "down"
+        try:
+            norm_code = int(http_code or 0)
+        except (TypeError, ValueError):
+            norm_code = 0
+        norm_error = str(error or "")
+        return (app_id, 1 if ok_bool else 0, float(latency_ms or 0.0), norm_status, norm_code, norm_error)
+
+    @staticmethod
+    def _row_to_health_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        ok = bool(row["ok"])
+        status = row["status"] or ("up" if ok else "down")
+        return {
+            "ts": row["ts"],
+            "ok": ok,
+            "latency_ms": row["latency_ms"],
+            "status": status,
+            "http_code": row["http_code"] if row["http_code"] is not None else 0,
+            "error": row["error"] or "",
+        }
+
+    def record_health(
+        self,
+        app_id: str,
+        ok: bool,
+        latency_ms: float,
+        max_history: int = 200,
+        status: Optional[str] = None,
+        http_code: int = 0,
+        error: str = "",
+    ):
+        self.record_health_batch(
+            [{
+                "app_id": app_id,
+                "ok": ok,
+                "latency_ms": latency_ms,
+                "status": status,
+                "http_code": http_code,
+                "error": error,
+            }],
+            max_history=max_history,
+        )
+
+    def record_health_batch(self, entries: List[Dict[str, Any]], max_history: int = 200):
+        """Record multiple health snapshots and prune bounded history in one SQLite transaction."""
+        if not entries:
+            return
         now = time.time()
+        rows_to_insert = []
+        app_limits: Dict[str, int] = {}
+        for entry in entries:
+            app_id = entry["app_id"]
+            ok = entry.get("ok")
+            if ok is None:
+                ok = entry.get("status") == "up"
+            norm_app_id, ok_int, lat, norm_status, norm_code, norm_error = self._normalize_health_entry(
+                app_id=app_id,
+                ok=bool(ok),
+                latency_ms=entry.get("latency_ms", 0.0),
+                status=entry.get("status"),
+                http_code=entry["http_code"] if "http_code" in entry else entry.get("code", 0),
+                error=entry.get("error") or entry.get("message") or "",
+            )
+            ts = float(entry.get("ts") or now)
+            rows_to_insert.append((norm_app_id, ts, ok_int, lat, norm_status, norm_code, norm_error))
+            limit = int(entry.get("max_history", max_history))
+            app_limits[norm_app_id] = min(app_limits[norm_app_id], limit) if norm_app_id in app_limits else limit
+
         with self._get_connection() as conn:
-            conn.execute("""
-                INSERT INTO health_history (app_id, ts, ok, latency_ms)
-                VALUES (?, ?, ?, ?)
-            """, (app_id, now, 1 if ok else 0, latency_ms))
-            conn.execute("""
-                DELETE FROM health_history WHERE app_id = ? AND id NOT IN (
-                    SELECT id FROM health_history WHERE app_id = ? ORDER BY id DESC LIMIT ?
-                )
-            """, (app_id, app_id, max_history))
+            conn.executemany("""
+                INSERT INTO health_history (app_id, ts, ok, latency_ms, status, http_code, error)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, rows_to_insert)
+            for aid, limit in app_limits.items():
+                conn.execute("""
+                    DELETE FROM health_history WHERE app_id = ? AND id NOT IN (
+                        SELECT id FROM health_history WHERE app_id = ? ORDER BY id DESC LIMIT ?
+                    )
+                """, (aid, aid, limit))
             conn.commit()
 
     def get_health_history(self, app_id: str, limit: int = 30) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
             cur = conn.execute("""
-                SELECT ts, ok, latency_ms FROM health_history
-                WHERE app_id = ? ORDER BY ts DESC LIMIT ?
+                SELECT ts, ok, latency_ms, status, http_code, error FROM health_history
+                WHERE app_id = ? ORDER BY ts DESC, id DESC LIMIT ?
             """, (app_id, limit))
-            rows = [dict(r) for r in cur.fetchall()]
+            rows = [self._row_to_health_dict(r) for r in cur.fetchall()]
             rows.reverse()
             return rows
 
     def get_latest_health(self, app_id: str) -> Optional[Dict[str, Any]]:
         with self._get_connection() as conn:
             cur = conn.execute("""
-                SELECT ts, ok, latency_ms FROM health_history
-                WHERE app_id = ? ORDER BY ts DESC LIMIT 1
+                SELECT ts, ok, latency_ms, status, http_code, error FROM health_history
+                WHERE app_id = ? ORDER BY ts DESC, id DESC LIMIT 1
             """, (app_id,))
             row = cur.fetchone()
             if not row:
                 return None
-            return {
-                "ts": row["ts"],
-                "ok": bool(row["ok"]),
-                "latency_ms": row["latency_ms"],
-            }
+            return self._row_to_health_dict(row)
 
     def get_all_latest_health(self) -> Dict[str, Dict[str, Any]]:
         """Batch-fetch latest health snapshot for every app in a single query."""
         with self._get_connection() as conn:
             cur = conn.execute("""
-                SELECT h.app_id, h.ts, h.ok, h.latency_ms
+                SELECT h.app_id, h.ts, h.ok, h.latency_ms, h.status, h.http_code, h.error
                 FROM health_history h
                 INNER JOIN (
                     SELECT app_id, MAX(id) AS max_id
@@ -816,11 +907,7 @@ class Store:
                 ) latest ON h.id = latest.max_id
             """)
             return {
-                row["app_id"]: {
-                    "ts": row["ts"],
-                    "ok": bool(row["ok"]),
-                    "latency_ms": row["latency_ms"],
-                }
+                row["app_id"]: self._row_to_health_dict(row)
                 for row in cur.fetchall()
             }
 
@@ -1093,7 +1180,7 @@ class Store:
                 log_file = ca.get("log_file")
                 if log_file:
                     from portly.backend.actions import process_actions
-                    if not process_actions._is_safe_log_path(log_file):
+                    if not process_actions._is_safe_log_path(log_file, workdir=ca.get("workdir")):
                         log_file = None
                 conn.execute("""
                     INSERT INTO custom_apps (

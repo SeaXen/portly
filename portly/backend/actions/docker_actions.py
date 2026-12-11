@@ -11,6 +11,13 @@ from portly.backend.discovery.docker_src import get_docker_client, is_docker_ava
 from portly.backend.ports import check_port_availability
 from portly.backend.store import Store, DEFAULT_DATA_DIR
 
+try:
+    import docker
+except ImportError:
+    docker = None
+
+_default_get_docker_client = get_docker_client
+
 logger = logging.getLogger("portly.docker_actions")
 
 
@@ -841,6 +848,19 @@ def parse_and_validate_safe_command(command: str) -> List[str]:
 _validate_safe_command = parse_and_validate_safe_command
 
 
+def _get_exec_client(exec_timeout: int):
+    """Return (client, is_dedicated) using a socket timeout above exec_timeout."""
+    if get_docker_client is not _default_get_docker_client:
+        return get_docker_client(), False
+    if docker is not None:
+        try:
+            return docker.from_env(timeout=exec_timeout + 5), True
+        except Exception as e:
+            logger.debug("Dedicated exec Docker client unavailable: %s", e)
+            return None, False
+    return get_docker_client(), False
+
+
 def exec_in_container(
     container_name_or_id: str,
     command: str,
@@ -855,69 +875,71 @@ def exec_in_container(
     else:
         cmd_exec = shlex.split(command)
 
-    client = get_docker_client()
+    client, dedicated_client = _get_exec_client(timeout)
     if not client:
         raise RuntimeError("Docker is not available.")
 
-    container = client.containers.get(container_name_or_id)
-    t0 = time.perf_counter()
-    deadline = t0 + timeout
-    # Low-level exec API: exec_run(stream=True) in docker-py 7.x returns
-    # ExecResult(None, generator) — the real exit code only exists in
-    # exec_inspect after the stream ends.
-    api = client.api
-    exec_id = api.exec_create(container.id, cmd_exec, stdout=True, stderr=True)["Id"]
-    chunks = api.exec_start(exec_id, stream=True, demux=False)
-    output_cap = 262144
-    timed_out = False
-    collected = bytearray()
     try:
-        for chunk in chunks:
-            if time.perf_counter() >= deadline:
-                timed_out = True
-                break
-            piece = chunk if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8", errors="replace")
-            remaining = output_cap - len(collected)
-            if remaining > 0:
-                collected.extend(piece[:remaining])
-    except Exception as e:
-        # The client's socket timeout (3s) fires on silent streams; treat it as
-        # a deadline hit and return the partial output instead of a 500.
-        if "timed out" in str(e).lower():
-            timed_out = True
-        else:
-            raise
-    finally:
-        close = getattr(chunks, "close", None)
-        if callable(close):
-            close()
-    try:
-        exit_code = api.exec_inspect(exec_id).get("ExitCode")
-    except Exception:
-        exit_code = None
-    output_str = collected.decode("utf-8", errors="replace")
-    if len(collected) >= output_cap:
-        output_str += "\n... [Output truncated at 256 KB]"
-    if timed_out:
+        container = client.containers.get(container_name_or_id)
+        t0 = time.perf_counter()
+        deadline = t0 + timeout
+        # Low-level exec API: exec_run(stream=True) in docker-py 7.x returns
+        # ExecResult(None, generator) — the real exit code only exists in
+        # exec_inspect after the stream ends.
+        api = client.api
+        exec_id = api.exec_create(container.id, cmd_exec, stdout=True, stderr=True)["Id"]
+        chunks = api.exec_start(exec_id, stream=True, demux=False)
+        output_cap = 262144
+        timed_out = False
+        collected = bytearray()
         try:
-            # docker-py has no exec_kill helper; POST to the low-level exec kill
-            # endpoint so a cancelled HTTP request does not leave the process running.
-            api._post(api._url("/exec/{0}/kill", exec_id), params={"signal": "SIGKILL"}, timeout=3)
+            for chunk in chunks:
+                if time.perf_counter() >= deadline:
+                    timed_out = True
+                    break
+                piece = chunk if isinstance(chunk, (bytes, bytearray)) else str(chunk).encode("utf-8", errors="replace")
+                remaining = output_cap - len(collected)
+                if remaining > 0:
+                    collected.extend(piece[:remaining])
         except Exception as e:
-            # Best-effort only: never mask the original timeout or partial output.
-            logger.debug("Could not kill timed-out exec %s: %s", exec_id, e)
-        output_str += f"\n... [Execution timed out after {timeout}s]"
-    duration_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            # Socket read timeouts on silent streams surface as deadline hits
+            # and return partial output instead of a 500.
+            if "timed out" in str(e).lower():
+                timed_out = True
+            else:
+                raise
+        finally:
+            close = getattr(chunks, "close", None)
+            if callable(close):
+                close()
+        try:
+            exit_code = api.exec_inspect(exec_id).get("ExitCode")
+        except Exception:
+            exit_code = None
+        output_str = collected.decode("utf-8", errors="replace")
+        if len(collected) >= output_cap:
+            output_str += "\n... [Output truncated at 256 KB]"
+        if timed_out:
+            output_str += f"\n... [Execution timed out after {timeout}s]"
+        duration_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
-    if store:
-        store.log_event("container_exec", f"Executed '{command}' in container '{container.name}'", app_id=f"docker:{container.name}", actor=actor)
+        if store:
+            store.log_event("container_exec", f"Executed '{command}' in container '{container.name}'", app_id=f"docker:{container.name}", actor=actor)
 
-    return {
-        "exit_code": exit_code,
-        "output": output_str,
-        "command": command,
-        "duration_ms": duration_ms,
-    }
+        return {
+            "exit_code": exit_code,
+            "output": output_str,
+            "command": command,
+            "duration_ms": duration_ms,
+        }
+    finally:
+        if dedicated_client:
+            close_client = getattr(client, "close", None)
+            if callable(close_client):
+                try:
+                    close_client()
+                except Exception:
+                    pass
 
 
 def get_container_compose_config(container_name_or_id: str) -> Dict[str, Any]:

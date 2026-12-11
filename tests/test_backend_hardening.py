@@ -120,16 +120,15 @@ def test_ip_literal_host_restricted_when_allowlist_configured(monkeypatch):
     assert client.get("/api/auth/me", headers={"host": "192.168.1.20:5533"}).status_code == 200
 
 
-# --- Finding 8: timed-out exec is killed --------------------------------------
+# --- Finding 8: timed-out exec cancels cleanly without 404 /exec/{id}/kill ---
 
-def _timeout_exec_client(monkeypatch, kill_error=None):
+def _timeout_exec_client(monkeypatch):
     client = MagicMock()
     api = client.api
     container = client.containers.get.return_value
     container.id = "cid"
     container.name = "cname"
     api.exec_create.return_value = {"Id": "exec-harden"}
-    api._url.return_value = "/v1.41/exec/exec-harden/kill"
 
     def chunks():
         yield b"partial"
@@ -137,25 +136,15 @@ def _timeout_exec_client(monkeypatch, kill_error=None):
 
     api.exec_start.return_value = chunks()
     api.exec_inspect.return_value = {"ExitCode": 0}
-    if kill_error:
-        api._post.side_effect = kill_error
     monkeypatch.setattr(docker_actions, "get_docker_client", lambda: client)
     return api
 
 
-def test_timed_out_exec_kills_container_process(monkeypatch):
+def test_timed_out_exec_cancels_cleanly_without_exec_kill(monkeypatch):
     api = _timeout_exec_client(monkeypatch)
     res = docker_actions.exec_in_container("cname", "ps aux", store=None, timeout=1)
 
-    assert "timed out" in res["output"]
-    api._post.assert_called_once()
-    call = api._post.call_args
-    assert "/exec/exec-harden/kill" in call.args[0]
-    assert call.kwargs.get("params") == {"signal": "SIGKILL"}
-
-
-def test_exec_kill_failure_does_not_mask_timeout_result(monkeypatch):
-    _timeout_exec_client(monkeypatch, kill_error=RuntimeError("kill failed"))
-    res = docker_actions.exec_in_container("cname", "ps aux", store=None, timeout=1)
+    assert "partial" in res["output"]
     assert "timed out" in res["output"]
     assert res["exit_code"] == 0
+    api._post.assert_not_called()
