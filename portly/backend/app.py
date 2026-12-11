@@ -91,6 +91,15 @@ def _is_dashboard_active() -> bool:
     return bool(_sse_subscribers) or (time.monotonic() - _last_client_activity) < 30.0
 
 
+def poller_sleep_seconds(interval: float, dashboard_active: bool, wants_events: bool) -> float:
+    """Compute background discovery sleep interval based on dashboard activity and alerting settings."""
+    if dashboard_active:
+        return max(1.0, float(interval))
+    if wants_events:
+        return max(12.0, float(interval))
+    return max(30.0, float(interval))
+
+
 _SSE_VOLATILE_FIELDS = (
     "uptime_sec",
     "stats_age_sec",
@@ -432,11 +441,15 @@ async def lifespan(app: FastAPI):
             except ValueError:
                 iv = 3.0
             auto_ref = store.get_setting("auto_refresh", "true").lower() == "true"
-            return iv, auto_ref
+            wants_events = (
+                store.get_setting("webhook_enabled", "false").lower() == "true"
+                or store.get_setting("notify_new_ports", "false").lower() == "true"
+            )
+            return iv, auto_ref, wants_events
 
         while True:
-            interval, auto_refresh = await asyncio.to_thread(_read_poller_cfg)
-            sleep_sec = max(1.0, interval) if _is_dashboard_active() else min(12.0, max(10.0, interval))
+            interval, auto_refresh, wants_events = await asyncio.to_thread(_read_poller_cfg)
+            sleep_sec = poller_sleep_seconds(interval, _is_dashboard_active(), wants_events)
             await asyncio.sleep(sleep_sec)
             if auto_refresh:
                 try:

@@ -18,6 +18,30 @@ MAX_HISTORY = 60
 _history: collections.deque = collections.deque(maxlen=MAX_HISTORY)
 _last_net = None
 _last_net_time = 0.0
+_last_cpu_val: Optional[float] = None
+_last_cpu_ts: float = 0.0
+
+
+def _reset_cpu_smoothing() -> None:
+    global _last_cpu_val, _last_cpu_ts
+    _last_cpu_val = None
+    _last_cpu_ts = 0.0
+
+
+def smoothed_cpu(raw: float, now: float) -> float:
+    """Smooth CPU% with a 0.9s min-interval guard and EMA (alpha=0.4) to avoid 0% spikes."""
+    global _last_cpu_val, _last_cpu_ts
+    val = max(0.0, min(100.0, float(raw)))
+    if _last_cpu_val is None:
+        _last_cpu_val = round(val, 1)
+        _last_cpu_ts = now
+        return _last_cpu_val
+    if (now - _last_cpu_ts) < 0.9:
+        return _last_cpu_val
+    ema = 0.4 * val + 0.6 * _last_cpu_val
+    _last_cpu_val = round(ema, 1)
+    _last_cpu_ts = now
+    return _last_cpu_val
 _lock = threading.RLock()
 
 
@@ -76,7 +100,7 @@ def collect_snapshot(containers_running: int = 0, listening_count: int = 0, conf
     now = time.time()
 
     # CPU
-    cpu_pct = round(psutil.cpu_percent(interval=None), 1)
+    cpu_pct = smoothed_cpu(psutil.cpu_percent(interval=None), now)
     cpu_cores = psutil.cpu_count(logical=True) or 1
 
     # Memory
