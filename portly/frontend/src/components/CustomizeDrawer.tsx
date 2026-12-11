@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import type { ThemeSetting } from '../theme/themes';
 import type { Category, Rule } from '../types';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 
-export type Theme = 'dark' | 'light' | 'oled' | 'system';
+export type Theme = ThemeSetting;
 
 interface CustomizeDrawerProps {
   onClose: () => void;

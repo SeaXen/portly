@@ -151,4 +151,102 @@ describe('Portly Studio CSS tokens and modular stylesheet architecture', () => {
       expect(css, `${file} must not hardcode rgb()/rgba()`).not.toMatch(/\brgba?\s*\(/i);
     }
   });
+
+  it('defines complete token parity and >= 4.5:1 contrast across all 10 themes', () => {
+    const tokens = readStyle('tokens.css') ?? '';
+    const darkBlock = extractRuleBlock(tokens, ':root,\n[data-theme="dark"]');
+    const lightBlock = extractRuleBlock(tokens, '[data-theme="light"]');
+    const oledBlock = extractRuleBlock(tokens, '[data-theme="oled"]');
+
+    const parseVars = (block: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const line of block.split('\n')) {
+        const m = line.match(/^\s*(--[a-z0-9-]+)\s*:\s*([^;]+);/i);
+        if (m) out[m[1]] = m[2].trim();
+      }
+      return out;
+    };
+
+    const parseHex = (hex: string): [number, number, number] => {
+      const h = hex.replace('#', '');
+      return [
+        parseInt(h.slice(0, 2), 16),
+        parseInt(h.slice(2, 4), 16),
+        parseInt(h.slice(4, 6), 16),
+      ];
+    };
+
+    const resolveColor = (val: string, vars: Record<string, string>, depth = 0): [number, number, number] | null => {
+      if (depth > 6) return null;
+      const v = val.trim();
+      if (/^#[0-9a-f]{6}$/i.test(v)) return parseHex(v);
+      const varMatch = v.match(/^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)$/i);
+      if (varMatch) {
+        const ref = vars[varMatch[1]];
+        if (ref) return resolveColor(ref, vars, depth + 1);
+        if (varMatch[2]) return resolveColor(varMatch[2], vars, depth + 1);
+        return null;
+      }
+      const mixMatch = v.match(/^color-mix\(\s*in\s+srgb\s*,\s*(.+?)\s+(\d+(?:\.\d+)?)%\s*,\s*([^)]+)\s*\)$/i);
+      if (mixMatch) {
+        const c1 = resolveColor(mixMatch[1], vars, depth + 1);
+        const c2 = resolveColor(mixMatch[3], vars, depth + 1);
+        const pct = parseFloat(mixMatch[2]) / 100;
+        if (c1 && c2) {
+          return [
+            Math.round(c1[0] * pct + c2[0] * (1 - pct)),
+            Math.round(c1[1] * pct + c2[1] * (1 - pct)),
+            Math.round(c1[2] * pct + c2[2] * (1 - pct)),
+          ];
+        }
+      }
+      return null;
+    };
+
+    const lum = ([r, g, b]: [number, number, number]) => {
+      const f = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+
+    const contrast = (a: [number, number, number], b: [number, number, number]) => {
+      const la = lum(a);
+      const lb = lum(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+
+    const darkVars = parseVars(darkBlock);
+    const darkKeys = Object.keys(darkVars).sort();
+
+    const themeBlocks: Record<string, string> = {
+      dark: darkBlock,
+      light: lightBlock,
+      oled: oledBlock,
+    };
+
+    for (const id of ['midnight', 'nord', 'dracula', 'solarized', 'rose', 'forest', 'sunset']) {
+      const css = readStyle(`themes/${id}.css`);
+      expect(css, `Missing themes/${id}.css`).not.toBeNull();
+      themeBlocks[id] = extractRuleBlock(css!, `[data-theme="${id}"]`);
+    }
+
+    for (const [id, block] of Object.entries(themeBlocks)) {
+      const vars = parseVars(block);
+      for (const k of darkKeys) {
+        expect(vars[k], `Theme ${id} missing ${k}`).toBeDefined();
+      }
+      const bg = resolveColor(vars['--bg'], vars)!;
+      const s1 = resolveColor(vars['--surface-1'], vars)!;
+      const text = resolveColor(vars['--text'], vars)!;
+      const muted = resolveColor(vars['--muted'], vars)!;
+      const accentText = resolveColor(vars['--accent-text'], vars)!;
+
+      expect(contrast(text, bg), `${id} --text on --bg`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(text, s1), `${id} --text on --surface-1`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(muted, s1), `${id} --muted on --surface-1`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(accentText, s1), `${id} --accent-text on --surface-1`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 });

@@ -14,6 +14,8 @@ import { usePortlyFilters } from './hooks/usePortlyFilters';
 import { useSafeMode } from './hooks/useSafeMode';
 import { AppsProvider, useApps } from './state/AppsContext';
 import { TelemetryProvider, useTelemetry } from './state/TelemetryContext';
+import { isThemeId, type ThemeSetting } from './theme/themes';
+import { useTheme } from './theme/useTheme';
 import type { AppItem, Category } from './types';
 
 const AddAppModal = lazy(() => import('./components/AddAppModal').then((m) => ({ default: m.AddAppModal })));
@@ -49,7 +51,7 @@ const UserManagementDrawer = lazy(() =>
   import('./components/UserManagementDrawer').then((m) => ({ default: m.UserManagementDrawer })),
 );
 
-export type Theme = 'dark' | 'light' | 'oled' | 'system';
+export type Theme = ThemeSetting;
 
 const VALID_NAVS = new Set(['home', 'services', 'stacks', 'conflicts', 'activity']);
 const NAV_TITLES: Record<string, string> = {
@@ -144,10 +146,11 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     if (settings.default_nav && VALID_NAVS.has(settings.default_nav)) {
       setActiveNav(settings.default_nav);
     }
-    if (settings.theme === 'dark' || settings.theme === 'light' || settings.theme === 'oled' || settings.theme === 'system') {
+    if (settings.theme && (settings.theme === 'system' || isThemeId(settings.theme))) {
       setTheme(settings.theme);
     }
-    if (settings.accent_color) setAccent(settings.accent_color);
+    const savedAccent = settings.accent || settings.accent_color;
+    if (savedAccent) setAccent(savedAccent);
     if (settings.density === 'compact' || settings.density === 'comfy') setDensity(settings.density);
     if (settings.kiosk_auto_cycle !== undefined) {
       setKioskAutoCycle(settings.kiosk_auto_cycle === 'true');
@@ -164,23 +167,16 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     }
   }, [safeModeFromStream, unlockRemainingFromStream, syncFromStream]);
 
-  // Theme & accent CSS variable sync
-  useEffect(() => {
-    const media =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-color-scheme: dark)')
-        : null;
-    const apply = () => {
-      const resolved = theme === 'system' ? (media?.matches ? 'dark' : 'light') : theme;
-      document.documentElement.setAttribute('data-theme', resolved);
-      document.documentElement.style.setProperty('--user-accent', accent);
-      document.documentElement.style.removeProperty('--accent');
-      document.documentElement.style.removeProperty('--app-accent');
-    };
-    apply();
-    media?.addEventListener?.('change', apply);
-    return () => media?.removeEventListener?.('change', apply);
-  }, [theme, accent]);
+  // Theme & accent CSS variable sync (lazy loads theme CSS + sets data-theme, color-scheme, theme-color)
+  const effectiveAccent =
+    (accent === '#7C93FF' || accent === '#8C9EFF') &&
+    theme !== 'dark' &&
+    theme !== 'oled' &&
+    theme !== 'light' &&
+    theme !== 'system'
+      ? ''
+      : accent;
+  useTheme(theme, effectiveAccent);
 
   // Kiosk auto-cycle
   useEffect(() => {
@@ -410,7 +406,8 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
 
   const handleToggleTheme = () => {
     const order: Theme[] = ['dark', 'light', 'oled', 'system'];
-    const next = order[(order.indexOf(theme) + 1) % order.length];
+    const idx = order.indexOf(theme);
+    const next = order[(idx === -1 ? 0 : idx + 1) % order.length];
     setTheme(next);
     void api.updateSettings({ theme: next }).catch(() => {});
   };
@@ -797,7 +794,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
             accent={accent}
             onChangeAccent={(col) => {
               setAccent(col);
-              void api.updateSettings({ accent_color: col }).catch(() => {});
+              void api.updateSettings({ accent: col }).catch(() => {});
             }}
             visibleFields={filters.visibleFields}
             onToggleField={filters.toggleField}

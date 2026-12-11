@@ -1,0 +1,54 @@
+[data-theme="solarized"] {
+  color-scheme: light;
+
+  --bg: #FDF6E3;
+  --surface-rail: #F3ECDA;
+  --surface-1: #EEE8D5;
+  --surface-2: #E6DFC8;
+  --surface-3: #DBD2B6;
+  --surface-input: #FDF6E3;
+  --surface-terminal: #F5EEDB;
+  --surface-code: #F5EEDB;
+
+  --border: rgba(7, 54, 66, 0.12);
+  --border-subtle: rgba(7, 54, 66, 0.07);
+  --border-strong: rgba(7, 54, 66, 0.22);
+
+  --text: #073642;
+  --text-secondary: #2B4F5A;
+  --muted: #475B62;
+
+  --accent: color-mix(in srgb, var(--user-accent, #268BD2) 62%, #073642);
+  --accent-text: var(--accent);
+  --accent-solid: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 30%, transparent);
+  --accent-hover: color-mix(in srgb, var(--accent) 78%, #073642);
+  --accent-deep: var(--accent-hover);
+  --accent-surface: var(--accent-soft);
+  --app-accent: var(--accent);
+  --on-accent: #FDF6E3;
+
+  --success: #1D7A3F;
+  --success-soft: color-mix(in srgb, var(--success) 12%, transparent);
+  --success-border: color-mix(in srgb, var(--success) 28%, transparent);
+
+  --warning: #9B5C00;
+  --warning-soft: color-mix(in srgb, var(--warning) 12%, transparent);
+  --warning-border: color-mix(in srgb, var(--warning) 28%, transparent);
+
+  --danger: #B92B27;
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --danger-border: color-mix(in srgb, var(--danger) 28%, transparent);
+
+  --hover-fill: rgba(7, 54, 66, 0.05);
+  --active-fill: rgba(7, 54, 66, 0.09);
+  --backdrop: rgba(7, 54, 66, 0.36);
+  --scrollbar-thumb: rgba(7, 54, 66, 0.20);
+  --scrollbar-thumb-hover: rgba(7, 54, 66, 0.34);
+
+  --shadow-sm: 0 2px 8px rgba(7, 54, 66, 0.08);
+  --shadow-md: 0 10px 28px rgba(7, 54, 66, 0.14);
+  --shadow-lg: 0 20px 48px rgba(7, 54, 66, 0.20);
+  --shadow-drawer: -12px 0 36px rgba(7, 54, 66, 0.16);
+}
