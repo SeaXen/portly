@@ -1,0 +1,395 @@
+import React, { useRef } from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
+import { api } from '../api';
+import { TelemetryProvider, useTelemetry } from './TelemetryContext';
+import { AppsProvider, useApps } from './AppsContext';
+import { usePortlyFilters } from '../hooks/usePortlyFilters';
+import { useSafeMode } from '../hooks/useSafeMode';
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import type { AppItem, StatsData } from '../types';
+
+const makeStats = (cpuPercent: number): StatsData => ({
+  cpu: { label: 'CPU', value: `${cpuPercent}%`, context: '4 cores', percent: cpuPercent, sparkline: '', history: [cpuPercent] },
+  memory: { label: 'Memory', value: '4.0 GB', context: 'of 16 GB', percent: 25, sparkline: '', history: [25] },
+  disk: { label: 'Disk', value: '50 GB', context: 'of 100 GB', percent: 50, sparkline: '', history: [50] },
+  network: { label: 'Network', value: '1 MB/s', context: 'up 0.2 MB/s', sparkline: '', history: [1] },
+  containers: { label: 'Containers', value: '2', context: 'running', sparkline: '', history: [2] },
+  listening: { label: 'Listening', value: '3', context: '0 conflicts', sparkline: '', history: [3] },
+  ts: Date.now() / 1000,
+});
+
+const makeApp = (overrides: Partial<AppItem> = {}): AppItem => ({
+  id: 'docker:grafana:3000/tcp',
+  source: 'docker',
+  name: 'Grafana',
+  port: 3000,
+  proto: 'tcp',
+  bind: '127.0.0.1',
+  status: 'up',
+  category_id: 'monitoring',
+  category_mode: 'auto',
+  tags: ['metrics'],
+  pinned: false,
+  hidden: false,
+  sort_order: 0,
+  open_url: 'http://127.0.0.1:3000',
+  local_only: true,
+  cpu_percent: 1.2,
+  ram_mb: 128,
+  uptime_sec: 100,
+  ...overrides,
+});
+
+class MockEventSource {
+  static instances: MockEventSource[] = [];
+  url: string;
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  private listeners: Record<string, Array<(ev: MessageEvent) => void>> = {};
+  closed = false;
+
+  constructor(url: string) {
+    this.url = url;
+    MockEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(cb);
+  }
+
+  removeEventListener(type: string, cb: (ev: MessageEvent) => void) {
+    if (!this.listeners[type]) return;
+    this.listeners[type] = this.listeners[type].filter((fn) => fn !== cb);
+  }
+
+  emitNamed(type: string, payload: unknown) {
+    const ev = new MessageEvent(type, { data: JSON.stringify(payload) });
+    for (const cb of this.listeners[type] || []) {
+      cb(ev);
+    }
+  }
+
+  emitMessage(payload: unknown) {
+    if (this.onmessage) {
+      this.onmessage(new MessageEvent('message', { data: JSON.stringify(payload) }));
+    }
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+describe('api.ts Task 9 additions', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('exposes reorderApps, refreshFavicon, bulkAction unpin, and checkPreflight with ports[]', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'ok' }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.reorderApps(['a1', 'a2']);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/apps/reorder',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ app_ids: ['a1', 'a2'] }),
+      }),
+    );
+
+    await api.refreshFavicon('docker:app/1:80/tcp');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/apps/docker%3Aapp%2F1%3A80%2Ftcp/favicon/refresh',
+      expect.objectContaining({ method: 'POST' }),
+    );
+
+    await api.bulkAction({ ids: ['a1'], action: 'unpin' });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/api/apps/bulk',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ ids: ['a1'], action: 'unpin' }),
+      }),
+    );
+
+    await api.checkPreflight({ ports: [8080, 9090] });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      '/api/ports/preflight',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ ports: [8080, 9090] }),
+      }),
+    );
+  });
+});
+
+describe('TelemetryContext and AppsContext decoupling', () => {
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource as unknown as typeof EventSource);
+    vi.spyOn(api, 'getApps').mockResolvedValue({
+      apps: [makeApp()],
+      total: 1,
+      conflicts: [],
+      docker_status: { available: true, message: '' },
+      last_scan: 1000,
+    });
+    vi.spyOn(api, 'getStats').mockResolvedValue(makeStats(12));
+    vi.spyOn(api, 'getCategories').mockResolvedValue([]);
+    vi.spyOn(api, 'getRules').mockResolvedValue([]);
+    vi.spyOn(api, 'getViews').mockResolvedValue([]);
+    vi.spyOn(api, 'getSettings').mockResolvedValue({});
+    vi.spyOn(api, 'getEvents').mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('does NOT re-render a useApps() consumer when TelemetryContext receives 3s stats ticks', async () => {
+    const appsRenderCount = { current: 0 };
+
+    const AppsConsumer: React.FC = () => {
+      const { apps, initialLoading } = useApps();
+      const renders = useRef(0);
+      renders.current += 1;
+      appsRenderCount.current = renders.current;
+      return <div data-testid="apps-state">{initialLoading ? 'loading' : `apps:${apps.length}`}</div>;
+    };
+
+    const TelemetryConsumer: React.FC = () => {
+      const { stats, appMetrics, applyStatsTick } = useTelemetry();
+      const cpu = stats?.cpu.percent ?? 0;
+      const appCpu = appMetrics['docker:grafana:3000/tcp']?.cpu_percent ?? 0;
+      return (
+        <div>
+          <span data-testid="telemetry-cpu">{cpu}</span>
+          <span data-testid="telemetry-app-cpu">{appCpu}</span>
+          <button
+            type="button"
+            onClick={() =>
+              applyStatsTick({
+                stats: makeStats(55),
+                last_scan: 2000,
+                app_metrics: { 'docker:grafana:3000/tcp': [9.5, 256, 300, 1] },
+              })
+            }
+          >
+            Tick
+          </button>
+        </div>
+      );
+    };
+
+    render(
+      <TelemetryProvider>
+        <AppsProvider>
+          <AppsConsumer />
+          <TelemetryConsumer />
+        </AppsProvider>
+      </TelemetryProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('apps-state').textContent).toBe('apps:1');
+    });
+
+    const settledAppsRenders = appsRenderCount.current;
+
+    // 1) Direct TelemetryContext tick
+    fireEvent.click(screen.getByText('Tick'));
+    expect(screen.getByTestId('telemetry-cpu').textContent).toBe('55');
+    expect(screen.getByTestId('telemetry-app-cpu').textContent).toBe('9.5');
+    expect(appsRenderCount.current).toBe(settledAppsRenders);
+
+    // 2) SSE named `stats` event
+    const es = MockEventSource.instances[0];
+    expect(es).toBeDefined();
+    act(() => {
+      es.emitNamed('stats', {
+        stats: makeStats(77),
+        last_scan: 2003,
+        app_metrics: { 'docker:grafana:3000/tcp': [14.2, 300, 303, 0] },
+      });
+    });
+    expect(screen.getByTestId('telemetry-cpu').textContent).toBe('77');
+    expect(screen.getByTestId('telemetry-app-cpu').textContent).toBe('14.2');
+    expect(appsRenderCount.current).toBe(settledAppsRenders);
+
+    // 3) Legacy message event with type: 'stats'
+    act(() => {
+      es.emitMessage({
+        type: 'stats',
+        stats: makeStats(88),
+        last_scan: 2006,
+      });
+    });
+    expect(screen.getByTestId('telemetry-cpu').textContent).toBe('88');
+    expect(appsRenderCount.current).toBe(settledAppsRenders);
+
+    // 4) Structural `snapshot` event DOES update AppsContext
+    act(() => {
+      es.emitNamed('snapshot', {
+        apps: [makeApp(), makeApp({ id: 'host:vite:5173', name: 'Vite', port: 5173, source: 'host' })],
+        conflicts: [],
+      });
+    });
+    expect(screen.getByTestId('apps-state').textContent).toBe('apps:2');
+    expect(appsRenderCount.current).toBe(settledAppsRenders + 1);
+  });
+});
+
+describe('usePortlyFilters', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('uses a single categoryFilter, matches IPv6 :: / [::] in Exposed, and persists preferences', async () => {
+    const updateSpy = vi.spyOn(api, 'updateSettings').mockResolvedValue({});
+
+    const sampleApps: AppItem[] = [
+      makeApp({ id: 'a1', name: 'Dev API', category_id: 'development', bind: '::', port: 8000 }),
+      makeApp({ id: 'a2', name: 'Postgres', category_id: 'databases', bind: '[::]', port: 5432 }),
+      makeApp({ id: 'a3', name: 'Local Tool', category_id: 'development', bind: '127.0.0.1', port: 3001 }),
+    ];
+
+    let latest!: ReturnType<typeof usePortlyFilters>;
+    const Harness: React.FC = () => {
+      latest = usePortlyFilters({ apps: sampleApps });
+      return <div data-testid="count">{latest.filteredApps.length}</div>;
+    };
+
+    render(<Harness />);
+    expect(latest.filteredApps).toHaveLength(3);
+    expect(latest.hasActiveFilters).toBe(false);
+
+    // Single categoryFilter: switching dev -> databases does NOT AND to zero
+    act(() => latest.selectView('dev'));
+    expect(latest.categoryFilter).toBe('development');
+    expect(latest.filteredApps.map((a) => a.id)).toEqual(['a3', 'a1']);
+
+    act(() => latest.setCategoryFilter('databases'));
+    expect(latest.categoryFilter).toBe('databases');
+    expect(latest.filteredApps.map((a) => a.id)).toEqual(['a2']);
+    expect(latest.hasActiveFilters).toBe(true);
+
+    // Exposed preset matches :: and [::] (and 0.0.0.0)
+    act(() => latest.selectView('exposed'));
+    expect(latest.filteredApps.map((a) => a.id)).toEqual(['a2', 'a1']);
+    expect(latest.viewCounts.exposed).toBe(2);
+    expect(latest.hasActiveFilters).toBe(true);
+
+    // resetFilters restores all
+    act(() => latest.resetFilters());
+    expect(latest.hasActiveFilters).toBe(false);
+    expect(latest.filteredApps).toHaveLength(3);
+
+    // Persists default_nav, view_type, visible_fields, group_by, sort_by via api.updateSettings
+    act(() => {
+      latest.setDefaultNav('services');
+      latest.setViewType('grid');
+      latest.toggleField('uptime');
+      latest.setGroupBy('category');
+      latest.setSortBy('name');
+    });
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({ default_nav: 'services' });
+      expect(updateSpy).toHaveBeenCalledWith({ view_type: 'grid' });
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ visible_fields: expect.stringContaining('"uptime":false') }),
+      );
+      expect(updateSpy).toHaveBeenCalledWith({ group_by: 'category' });
+      expect(updateSpy).toHaveBeenCalledWith({ sort_by: 'name' });
+    });
+  });
+});
+
+describe('useSafeMode and useKeyboardShortcuts', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('queues pendingAction when Safe Mode is locked and executes it on unlockAndRun', async () => {
+    vi.spyOn(api, 'updateSettings').mockResolvedValue({});
+    const actionFn = vi.fn();
+
+    let safeState!: ReturnType<typeof useSafeMode>;
+    const Harness: React.FC = () => {
+      safeState = useSafeMode({ initialSafeMode: true });
+      return <div data-testid="safe">{String(safeState.safeMode)}</div>;
+    };
+
+    render(<Harness />);
+    act(() => {
+      safeState.promptAction('Restart Grafana', actionFn);
+    });
+
+    expect(actionFn).not.toHaveBeenCalled();
+    expect(safeState.pendingAction?.label).toBe('Restart Grafana');
+
+    await act(async () => {
+      await safeState.unlockAndRun(300);
+    });
+
+    expect(safeState.safeMode).toBe(false);
+    expect(safeState.unlockCountdown).toBe(300);
+    expect(safeState.pendingAction).toBeNull();
+    expect(actionFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches global shortcuts Ctrl+K, /, ?, Shift+K, Esc, and g+g chord', () => {
+    const onToggleCommandPalette = vi.fn();
+    const onToggleShortcutsModal = vi.fn();
+    const onToggleKioskMode = vi.fn();
+    const onEscape = vi.fn();
+    const onFocusSearch = vi.fn();
+    const onChangeViewType = vi.fn();
+
+    const Harness: React.FC = () => {
+      useKeyboardShortcuts({
+        onToggleCommandPalette,
+        onToggleShortcutsModal,
+        onToggleKioskMode,
+        onEscape,
+        onFocusSearch,
+        onChangeViewType,
+      });
+      return <div />;
+    };
+
+    render(<Harness />);
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(onToggleCommandPalette).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: '/' });
+    expect(onFocusSearch).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: '?' });
+    expect(onToggleShortcutsModal).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: 'K', shiftKey: true });
+    expect(onToggleKioskMode).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onEscape).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: 'g' });
+    fireEvent.keyDown(window, { key: 'g' });
+    expect(onChangeViewType).toHaveBeenCalledWith('grid');
+  });
+});

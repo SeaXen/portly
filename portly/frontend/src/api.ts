@@ -1,5 +1,6 @@
 import {
   AppItem,
+  BulkActionType,
   Category,
   CommandExecResponse,
   ComposeActionResult,
@@ -66,12 +67,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       errDetail = { message: res.statusText };
     }
-    const message = errDetail.detail?.message || errDetail.message || `Request failed with status ${res.status}`;
-    const code = errDetail.detail?.code || errDetail.code || 'ERROR';
-    const err = new Error(message) as any;
+    const detail = errDetail?.detail;
+    const message =
+      (typeof detail === 'string' ? detail : detail?.message) ||
+      errDetail?.message ||
+      `Request failed with status ${res.status}`;
+    const code = (typeof detail === 'object' && detail ? detail.code : undefined) || errDetail?.code || 'ERROR';
+    const err = new Error(message) as Error & { code?: string; status?: number; preflight?: PreflightResponse };
     err.code = code;
     err.status = res.status;
-    const preflight = errDetail.detail?.preflight ?? errDetail.preflight;
+    const preflight = (typeof detail === 'object' && detail ? detail.preflight : undefined) ?? errDetail?.preflight;
     if (preflight) err.preflight = preflight;
     throw err;
   }
@@ -106,14 +111,28 @@ export const api = {
 
   async getAppDetail(appId: string): Promise<{
     app: AppItem;
-    health: { status: string; ok: boolean; latency_ms: number; code: number };
-    health_history: Array<{ ts: number; ok: boolean; latency_ms: number }>;
+    health: { status: string; ok: boolean; latency_ms: number; code: number; error?: string | null };
+    health_history: Array<{
+      ts: number;
+      ok: boolean;
+      status?: string;
+      http_code?: number | null;
+      error?: string | null;
+      latency_ms: number;
+    }>;
     docker_inspect?: any;
   }> {
     const data = await request<{
       app: AppItem;
-      health: { status: string; ok: boolean; latency_ms: number; code: number };
-      health_history: Array<{ ts: number; ok: boolean; latency_ms: number }>;
+      health: { status: string; ok: boolean; latency_ms: number; code: number; error?: string | null };
+      health_history: Array<{
+        ts: number;
+        ok: boolean;
+        status?: string;
+        http_code?: number | null;
+        error?: string | null;
+        latency_ms: number;
+      }>;
       docker_inspect?: any;
     }>(`/apps/${encodeURIComponent(appId)}`);
     return { ...data, app: resolveAppUrl(data.app) };
@@ -126,9 +145,22 @@ export const api = {
     });
   },
 
+  async reorderApps(appIds: string[]): Promise<{ status: string; count?: number }> {
+    return request('/apps/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ app_ids: appIds }),
+    });
+  },
+
+  async refreshFavicon(appId: string): Promise<{ status: string; cached?: boolean; mime?: string }> {
+    return request(`/apps/${encodeURIComponent(appId)}/favicon/refresh`, {
+      method: 'POST',
+    });
+  },
+
   async bulkAction(data: {
     ids: string[];
-    action: string;
+    action: BulkActionType | (string & {});
     category_id?: string;
     tag?: string;
   }): Promise<{ status: string; count: number; succeeded?: string[]; failed?: Array<{ id: string; error: string }> }> {
@@ -360,7 +392,7 @@ export const api = {
   },
 
   // Preflight Port Collision Check
-  async checkPreflight(payload: { compose_content?: string; command?: string }): Promise<PreflightResponse> {
+  async checkPreflight(payload: { compose_content?: string; command?: string; ports?: number[] }): Promise<PreflightResponse> {
     return request('/ports/preflight', {
       method: 'POST',
       body: JSON.stringify(payload),

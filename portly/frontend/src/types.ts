@@ -6,8 +6,12 @@ export interface AppItem {
   port: number;
   proto: string;
   bind: string;
+  host?: string;
   status: 'up' | 'down' | 'conflict' | 'unknown';
   health?: string;
+  health_code?: number;
+  health_error?: string;
+  health_latency_ms?: number;
   category_id: string;
   category_mode: 'auto' | 'manual';
   tags: string[];
@@ -66,6 +70,10 @@ export interface ComposeStack {
   ports: number[];
   created_at: number;
   updated_at: number;
+  compose_source?: 'portly' | 'discovered';
+  source?: 'portly' | 'discovered';
+  working_dir?: string;
+  config_file?: string;
 }
 
 export interface Category {
@@ -318,4 +326,47 @@ export interface ToastMessage {
   message: string;
   duration?: number;
 }
+
+export interface AppMetric {
+  cpu_percent: number | null;
+  ram_mb: number | null;
+  uptime_sec: number | null;
+  stats_age_sec?: number | null;
+}
+
+export type AppMetricTuple = [number | null, number | null, number | null, (number | null)?];
+
+export interface StatsTickPayload {
+  type?: 'stats';
+  stats?: StatsData;
+  last_scan?: number;
+  safe_mode?: boolean;
+  unlock_remaining_sec?: number | null;
+  app_metrics?: Record<string, AppMetric | AppMetricTuple>;
+}
+
+export interface SnapshotEventPayload {
+  type?: 'snapshot' | 'update';
+  apps?: AppItem[];
+  conflicts?: ConflictItem[];
+  stats?: StatsData;
+  docker_status?: { available: boolean; message: string };
+  last_scan?: number;
+  events?: any[];
+  events_latest_ts?: number;
+  safe_mode?: boolean;
+  unlock_remaining_sec?: number | null;
+  app_metrics?: Record<string, AppMetric | AppMetricTuple>;
+}
+
+export type BulkActionType =
+  | 'move'
+  | 'tag'
+  | 'pin'
+  | 'unpin'
+  | 'hide'
+  | 'unhide'
+  | 'start'
+  | 'stop'
+  | 'restart';
 
