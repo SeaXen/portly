@@ -1,14 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { AppItem, Category } from '../types';
 import { EmptyState } from './EmptyState';
+import type { InspectorTab } from './AppCard';
 
 interface BoardViewProps {
   apps: AppItem[];
   categories: Category[];
-  onOpenDetail: (app: AppItem) => void;
+  onOpenDetail: (app: AppItem, tab?: InspectorTab) => void;
   onMoveAppCategory: (appId: string, newCategoryId: string) => void;
   onNewCategoryClick: () => void;
   readOnly?: boolean;
+  isFiltered?: boolean;
+  isLoading?: boolean;
+  onResetFilters?: () => void;
 }
 
 export const BoardView: React.FC<BoardViewProps> = React.memo(({
@@ -18,24 +22,42 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
   onMoveAppCategory,
   onNewCategoryClick,
   readOnly = false,
+  isFiltered = false,
+  isLoading = false,
+  onResetFilters,
 }) => {
   const [draggedAppId, setDraggedAppId] = useState<string | null>(null);
   const [activeDropCategory, setActiveDropCategory] = useState<string | null>(null);
 
-  const appsByCategory = useMemo(() => {
+  const categoryIds = useMemo(() => new Set(categories.map((c) => c.id)), [categories]);
+
+  const { appsByCategory, uncategorizedApps } = useMemo(() => {
     const map = new Map<string, AppItem[]>();
+    const uncat: AppItem[] = [];
     for (const app of apps) {
-      const list = map.get(app.category_id);
-      if (list) list.push(app);
-      else map.set(app.category_id, [app]);
+      if (categoryIds.has(app.category_id)) {
+        const list = map.get(app.category_id);
+        if (list) list.push(app);
+        else map.set(app.category_id, [app]);
+      } else {
+        uncat.push(app);
+      }
     }
-    return map;
-  }, [apps]);
+    return { appsByCategory: map, uncategorizedApps: uncat };
+  }, [apps, categoryIds]);
 
   const handleDragStart = (e: React.DragEvent, appId: string) => {
-    if (readOnly) { e.preventDefault(); return; }
-    e.dataTransfer.setData('text/plain', appId);
+    if (readOnly) {
+      e.preventDefault();
+      return;
+    }
+    e.dataTransfer?.setData('text/plain', appId);
     setDraggedAppId(appId);
+  };
+
+  const handleDragEnd = () => {
+    setDraggedAppId(null);
+    setActiveDropCategory(null);
   };
 
   const handleDragOver = (e: React.DragEvent, categoryId: string) => {
@@ -46,10 +68,16 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
     }
   };
 
+  const handleDragLeave = (e: React.DragEvent, categoryId: string) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null) && activeDropCategory === categoryId) {
+      setActiveDropCategory(null);
+    }
+  };
+
   const handleDrop = (e: React.DragEvent, categoryId: string) => {
     if (readOnly) return;
     e.preventDefault();
-    const appId = e.dataTransfer.getData('text/plain') || draggedAppId;
+    const appId = e.dataTransfer?.getData('text/plain') || draggedAppId;
     if (appId) {
       onMoveAppCategory(appId, categoryId);
     }
@@ -57,166 +85,151 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
     setActiveDropCategory(null);
   };
 
-  if (apps.length === 0) return <EmptyState />;
+  if (apps.length === 0) {
+    return (
+      <EmptyState
+        variant={isLoading ? 'loading' : isFiltered ? 'filtered' : 'empty'}
+        onResetFilters={onResetFilters}
+      />
+    );
+  }
+
+  const columns: Array<{ id: string; name: string; color?: string; mode?: string; items: AppItem[] }> = categories
+    .filter((cat) => draggedAppId || (appsByCategory.get(cat.id)?.length ?? 0) > 0)
+    .map((cat) => ({
+      id: cat.id,
+      name: cat.name,
+      color: cat.color,
+      mode: cat.mode || 'auto',
+      items: appsByCategory.get(cat.id) ?? [],
+    }));
+
+  if (uncategorizedApps.length > 0) {
+    columns.push({
+      id: 'uncategorized',
+      name: 'Uncategorized',
+      items: uncategorizedApps,
+    });
+  }
 
   return (
-    <div className="c147" style={{ width: '100%', overflowX: 'auto', paddingBottom: '16px' }}>
-      <div className="c148" style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
-        {categories
-          .filter((cat) => draggedAppId || (appsByCategory.get(cat.id)?.length ?? 0) > 0)
-          .map((cat) => {
-          const categoryApps = appsByCategory.get(cat.id) ?? [];
-          const isTarget = activeDropCategory === cat.id;
-
-          return (
-            <div
-              key={cat.id}
-              className={`c149 ${isTarget ? 'drop-target' : ''}`}
-              style={{
-                flex: '1 1 260px',
-                minWidth: '260px',
-                maxWidth: '300px',
-                flexShrink: 1,
-                background: 'var(--surface-1)',
-                border: isTarget ? '2px dashed var(--accent)' : '1px solid rgba(255,255,255,0.07)',
-                borderRadius: '14px',
-                padding: '14px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '12px',
-                transition: 'border-color 0.15s, background-color 0.15s',
-              }}
-              onDragOver={(e) => handleDragOver(e, cat.id)}
-              onDrop={(e) => handleDrop(e, cat.id)}
-              onDragLeave={() => setActiveDropCategory(null)}
-            >
-              {/* Category Column Header */}
-              <div className="c150" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+    <div className="services-board">
+      {columns.map((col) => {
+        const isTarget = activeDropCategory === col.id;
+        return (
+          <div
+            key={col.id}
+            className={`board-column ${isTarget ? 'is-drop-target' : ''}`}
+            onDragOver={(e) => handleDragOver(e, col.id)}
+            onDragLeave={(e) => handleDragLeave(e, col.id)}
+            onDrop={(e) => handleDrop(e, col.id)}
+          >
+            <div className="board-column-header">
+              <div className="services-cell">
                 <span
-                  style={{
-                    width: '8px',
-                    height: '8px',
-                    borderRadius: '3px',
-                    backgroundColor: cat.color || 'var(--accent)',
-                  }}
+                  className="home-section-dot"
+                  style={{ backgroundColor: col.color || 'var(--muted)' }}
                 />
-                <span className="c152" style={{ fontWeight: 600, color: 'var(--text)', flex: 1 }}>
-                  {cat.name}
-                </span>
-                <span className="c055">{categoryApps.length}</span>
-                <span className="c112" style={{ textTransform: 'capitalize' }}>
-                  {cat.mode || 'auto'}
-                </span>
+                <span>{col.name}</span>
               </div>
+              <span className="badge badge-mono">{col.items.length}</span>
+            </div>
 
-              {/* Cards */}
-              {categoryApps.map((app) => (
-                <div
-                  key={app.id}
-                  className="c153 draggable-card"
-                  draggable={!readOnly}
-                  onDragStart={(e) => handleDragStart(e, app.id)}
-                  onClick={() => onOpenDetail(app)}
-                  style={{
-                    background: 'var(--surface-2)',
-                    border: '1px solid rgba(255,255,255,0.07)',
-                    borderRadius: '10px',
-                    padding: '12px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px',
-                  }}
-                >
-                  <div className="c110" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      {!readOnly && (
-                        <span className="c104" style={{ cursor: 'grab' }}>
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <circle cx="9" cy="6" r="1"></circle>
-                            <circle cx="15" cy="6" r="1"></circle>
-                            <circle cx="9" cy="12" r="1"></circle>
-                            <circle cx="15" cy="12" r="1"></circle>
-                            <circle cx="9" cy="18" r="1"></circle>
-                            <circle cx="15" cy="18" r="1"></circle>
-                          </svg>
-                        </span>
+            <div className="board-column-list">
+              {col.items.map((app) => {
+                const launchUrl = (app.url_override || app.open_url || '').trim();
+                const isWebApp = /^https?:\/\//i.test(launchUrl);
+                const statsStale = app.stats_age_sec == null || app.stats_age_sec > 15;
+
+                return (
+                  <div
+                    key={app.id}
+                    className={`board-card ${draggedAppId === app.id ? 'is-dragging' : ''}`}
+                    draggable={!readOnly}
+                    onDragStart={(e) => handleDragStart(e, app.id)}
+                    onDragEnd={handleDragEnd}
+                  >
+                    <div className="app-card-head">
+                      <div className="app-card-title-wrap">
+                        {isWebApp ? (
+                          <a
+                            href={launchUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="app-card-launch"
+                            title={`Open ${app.name} (${launchUrl})`}
+                          >
+                            <span>{app.name}</span>
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            className="app-card-launch app-name-btn"
+                            onClick={() => onOpenDetail(app, 'overview')}
+                          >
+                            <span>{app.name}</span>
+                          </button>
+                        )}
+                      </div>
+                      <span className={`status-dot status-dot-${app.status}`} />
+                    </div>
+
+                    <div className="app-card-meta">
+                      <span className="app-card-port mono-num">:{app.port || '—'}</span>
+                      <span className="badge badge-neutral">{app.source}</span>
+                      {isWebApp && (
+                        <a
+                          href={launchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-ghost btn-xs"
+                          aria-label={`Open ${app.name}`}
+                        >
+                          Open ↗
+                        </a>
                       )}
-                      <button type="button" className="c154 app-name-btn" style={{ fontWeight: 600, color: 'var(--text)' }}>
-                        {app.name}
+                      <button
+                        type="button"
+                        className="btn-icon btn-xs is-ghost"
+                        aria-label={`Details for ${app.name}`}
+                        onClick={() => onOpenDetail(app, 'overview')}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <circle cx="5" cy="12" r="1.5" />
+                          <circle cx="12" cy="12" r="1.5" />
+                          <circle cx="19" cy="12" r="1.5" />
+                        </svg>
                       </button>
                     </div>
-                    <span
-                      className="c122"
-                      style={{
-                        backgroundColor: app.status === 'unknown' ? 'var(--muted)' : (app.status === 'up' ? 'var(--success)' : (app.status === 'down' ? 'var(--danger)' : 'var(--warning)')),
-                      }}
-                    />
-                  </div>
 
-                  <div className="c155" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span className="c156" style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--accent)', fontWeight: 600, fontSize: '15px' }}>
-                      {app.port || '—'}
-                    </span>
-                    <span className={app.source === 'docker' ? 'c111' : 'c109'} style={{ textTransform: 'capitalize' }}>
-                      {app.source}
-                    </span>
+                    <div
+                      className="app-card-metrics mono-num"
+                      title={statsStale ? 'Stale or unavailable stats' : undefined}
+                    >
+                      CPU {app.cpu_percent == null ? '—' : `${app.cpu_percent}%`} · RAM {app.ram_mb == null ? '—' : `${app.ram_mb} MB`}
+                    </div>
                   </div>
-
-                  <div className="c065" style={{ fontSize: '12px', color: app.stats_age_sec == null || app.stats_age_sec > 15 ? 'var(--muted)' : 'var(--muted)' }} title={app.stats_age_sec == null || app.stats_age_sec > 15 ? 'Stale or unavailable stats' : undefined}>
-                    CPU {app.cpu_percent == null ? '—' : `${app.cpu_percent}%`} · RAM {app.ram_mb == null ? '—' : `${app.ram_mb} MB`}{app.stats_age_sec == null || app.stats_age_sec > 15 ? ' (stale)' : ''}
-                  </div>
-                </div>
-              ))}
-
-              {/* Drop target placeholder */}
-              {!readOnly && (
-                <div
-                  className="c160"
-                  style={{
-                    border: '1px dashed rgba(255,255,255,0.1)',
-                    borderRadius: '8px',
-                    padding: '12px',
-                    textAlign: 'center',
-                    fontSize: '12px',
-                    color: 'var(--muted)',
-                    backgroundColor: isTarget ? 'rgba(140, 158, 255, 0.08)' : 'transparent',
-                  }}
-                >
-                  Drop to move here
-                </div>
-              )}
+                );
+              })}
             </div>
-          );
-        })}
+          </div>
+        );
+      })}
 
-        {/* Add category button at the end of the board */}
-        {!readOnly && (
-          <button
-            type="button"
-            aria-label="Add category"
-            className="c163"
-            onClick={onNewCategoryClick}
-            style={{
-              width: '60px',
-              minHeight: '60px',
-              alignSelf: 'flex-start',
-              borderRadius: '14px',
-              border: '1px dashed rgba(255,255,255,0.15)',
-              background: 'transparent',
-              color: 'var(--muted)',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-            title="Create a new category"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 5v14M5 12h14"></path>
-            </svg>
-          </button>
-        )}
-      </div>
+      {!readOnly && (
+        <button
+          type="button"
+          aria-label="Add category"
+          className="btn-secondary"
+          onClick={onNewCategoryClick}
+          title="Create a new category"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>Category</span>
+        </button>
+      )}
     </div>
   );
 });

@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
-import { Icon } from './Icon';
 import { Category } from '../types';
+import { Dropdown } from './Dropdown';
+import { Icon } from './Icon';
 
 interface BulkActionBarProps {
   selectedCount: number;
+  readOnly?: boolean;
   categories: Category[];
   onMoveToCategory: (categoryId: string) => void;
   onAddTag: (tag: string) => void;
   onPin: () => void;
+  onUnpin?: () => void;
   onHide: () => void;
   onUnhide: () => void;
   onStart: () => void;
@@ -18,10 +21,12 @@ interface BulkActionBarProps {
 
 export const BulkActionBar: React.FC<BulkActionBarProps> = ({
   selectedCount,
+  readOnly = false,
   categories,
   onMoveToCategory,
   onAddTag,
   onPin,
+  onUnpin,
   onHide,
   onUnhide,
   onStart,
@@ -29,68 +34,65 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
   onRestart,
   onClear,
 }) => {
-  const [showMoveMenu, setShowMoveMenu] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [showTagPrompt, setShowTagPrompt] = useState(false);
   const [tagInput, setTagInput] = useState('');
 
-  if (selectedCount === 0) return null;
+  if (readOnly || selectedCount === 0) return null;
+
+  const handleTagSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (tagInput.trim()) {
+      onAddTag(tagInput.trim());
+    }
+    setTagInput('');
+    setShowTagPrompt(false);
+  };
 
   return (
-    <div className="floating-bulk-bar">
-      <span className="c144" style={{ fontSize: '13px', color: 'var(--text)', marginRight: '6px' }}>
-        <b>{selectedCount}</b> selected
+    <div className="floating-bulk-bar" role="region" aria-label="Bulk actions">
+      <span className="bulk-count">
+        <strong className="mono-num">{selectedCount}</strong> selected
       </span>
 
-      {/* Move to category dropdown */}
-      <div style={{ position: 'relative' }}>
-        <button
-          type="button"
-          className="c079"
-          onClick={() => setShowMoveMenu(!showMoveMenu)}
-        >
-          Move to Category
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="m6 9 6 6 6-6"></path>
-          </svg>
-        </button>
-
-        {showMoveMenu && (
-          <div
-            style={{
-              position: 'absolute',
-              bottom: '42px',
-              left: 0,
-              background: 'var(--surface-2)',
-              border: '1px solid rgba(255,255,255,0.12)',
-              borderRadius: '9px',
-              padding: '6px',
-              zIndex: 100,
-              minWidth: '160px',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
-            }}
-            onMouseLeave={() => setShowMoveMenu(false)}
+      <Dropdown
+        open={moveOpen}
+        onOpenChange={setMoveOpen}
+        align="left"
+        ariaLabel="Move to category"
+        trigger={({ isOpen, toggle }) => (
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            aria-expanded={isOpen}
+            onClick={toggle}
           >
-            {categories.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className="c053"
-                style={{ width: '100%', border: 0, background: 'transparent', textAlign: 'left', cursor: 'pointer', fontSize: '13px' }}
-                onClick={() => {
-                  onMoveToCategory(c.id);
-                  setShowMoveMenu(false);
-                }}
-              >
-                {c.name}
-              </button>
-            ))}
-          </div>
+            <span>Move to Category</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
         )}
-      </div>
+      >
+        {({ close }) =>
+          categories.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className="dropdown-item"
+              onClick={() => {
+                onMoveToCategory(c.id);
+                close();
+              }}
+            >
+              <span>{c.name}</span>
+            </button>
+          ))
+        }
+      </Dropdown>
 
-      {/* Add tag */}
       {showTagPrompt ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+        <form onSubmit={handleTagSubmit} className="bulk-tag-form">
           <input
             type="text"
             name="tagInput"
@@ -99,73 +101,76 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
             placeholder="e.g. staging…"
             value={tagInput}
             onChange={(e) => setTagInput(e.target.value)}
-            className="c220"
-            style={{ width: '100px', height: '32px' }}
+            className="input input-sm"
             autoFocus
           />
-          <button
-            type="button"
-            className="c080"
-            style={{ height: '32px', padding: '0 10px' }}
-            onClick={() => {
-              if (tagInput.trim()) onAddTag(tagInput.trim());
-              setTagInput('');
-              setShowTagPrompt(false);
-            }}
-          >
+          <button type="submit" className="btn-primary btn-sm">
             Add
           </button>
           <button
             type="button"
-            className="c078"
+            className="btn-icon btn-sm is-ghost"
             aria-label="Cancel adding tag"
-            style={{ height: '32px' }}
             onClick={() => setShowTagPrompt(false)}
           >
             <Icon name="x" size={13} />
           </button>
-        </div>
+        </form>
       ) : (
-        <button type="button" className="c078" onClick={() => setShowTagPrompt(true)}>
+        <button type="button" className="btn-secondary btn-sm" onClick={() => setShowTagPrompt(true)}>
           Add Tag
         </button>
       )}
 
-      <button type="button" className="c078" onClick={onPin}>
+      <button type="button" className="btn-secondary btn-sm" onClick={onPin}>
         Pin
       </button>
 
-      <button type="button" className="c078" onClick={onHide}>
+      {onUnpin && (
+        <button type="button" className="btn-secondary btn-sm" onClick={onUnpin}>
+          Unpin
+        </button>
+      )}
+
+      <button type="button" className="btn-secondary btn-sm" onClick={onHide}>
         Hide
       </button>
 
-      <button type="button" className="c078" onClick={onUnhide} title="Show selected ports in the dashboard again">
+      <button
+        type="button"
+        className="btn-secondary btn-sm"
+        onClick={onUnhide}
+        title="Show selected ports in the dashboard again"
+      >
         Unhide
       </button>
 
-      <button type="button" className="c078" onClick={onStart}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M7 5v14l12-7z"></path>
+      <button type="button" className="btn-secondary btn-sm" onClick={onStart}>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M7 5v14l12-7z" />
         </svg>
-        Start
+        <span>Start</span>
       </button>
 
-      <button type="button" className="c078" onClick={onStop}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+      <button type="button" className="btn-secondary btn-sm" onClick={onStop}>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="6" y="6" width="12" height="12" rx="2" />
         </svg>
-        Stop
+        <span>Stop</span>
       </button>
 
-      <button type="button" className="c078" onClick={onRestart}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M21 12a9 9 0 1 1-3-6.7"></path>
-          <path d="M21 4v5h-5"></path>
-        </svg>
-        Restart
+      <button type="button" className="btn-secondary btn-sm" onClick={onRestart}>
+        <Icon name="refresh" size={13} />
+        <span>Restart</span>
       </button>
 
-      <button type="button" className="c077" aria-label="Clear selection" title="Clear selection" onClick={onClear}>
+      <button
+        type="button"
+        className="btn-icon btn-sm is-ghost"
+        aria-label="Clear selection"
+        title="Clear selection"
+        onClick={onClear}
+      >
         <Icon name="x" size={13} />
       </button>
     </div>

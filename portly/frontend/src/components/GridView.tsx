@@ -1,172 +1,121 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { AppItem, Category } from '../types';
-import { AppIcon } from './AppIcon';
-import { Icon } from './Icon';
+import { AppCard, InspectorTab } from './AppCard';
 import { EmptyState } from './EmptyState';
 
 interface GridViewProps {
   apps: AppItem[];
-  onOpenDetail: (app: AppItem) => void;
+  onOpenDetail: (app: AppItem, tab?: InspectorTab) => void;
   categories: Category[];
   visibleFields?: Record<string, boolean>;
   onAdoptApp?: (app: AppItem) => void;
+  density?: 'compact' | 'comfy';
+  groupBy?: string;
+  readOnly?: boolean;
+  safeMode?: boolean;
+  onTogglePin?: (app: AppItem) => void;
+  onStartStop?: (app: AppItem, action: 'start' | 'stop') => void;
+  onUnlockAndRun?: (label: string, fn: () => void) => void;
+  isFiltered?: boolean;
+  isLoading?: boolean;
+  onResetFilters?: () => void;
 }
 
-export const GridView: React.FC<GridViewProps> = React.memo(({ apps, onOpenDetail, visibleFields = {}, onAdoptApp }) => {
-  if (apps.length === 0) return <EmptyState />;
+export const GridView: React.FC<GridViewProps> = React.memo(({
+  apps,
+  onOpenDetail,
+  categories,
+  visibleFields = {},
+  density = 'comfy',
+  groupBy = 'none',
+  readOnly = false,
+  safeMode = false,
+  onTogglePin = () => {},
+  onStartStop,
+  onUnlockAndRun,
+  isFiltered = false,
+  isLoading = false,
+  onResetFilters,
+}) => {
+  const categoryMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+
+  const groups = useMemo(() => {
+    const out: Array<{ name: string; color?: string; items: AppItem[] }> = [];
+    if (groupBy === 'category') {
+      const byCat = new Map<string, AppItem[]>();
+      const remaining: AppItem[] = [];
+      for (const app of apps) {
+        if (categoryMap.has(app.category_id)) {
+          const list = byCat.get(app.category_id);
+          if (list) list.push(app);
+          else byCat.set(app.category_id, [app]);
+        } else {
+          remaining.push(app);
+        }
+      }
+      categories.forEach((c) => {
+        const items = byCat.get(c.id);
+        if (items && items.length > 0) out.push({ name: c.name, color: c.color, items });
+      });
+      if (remaining.length > 0) out.push({ name: 'Uncategorized', items: remaining });
+    } else if (groupBy === 'source') {
+      ['host', 'docker', 'custom'].forEach((src) => {
+        const items = apps.filter((a) => a.source.toLowerCase() === src);
+        if (items.length > 0) out.push({ name: src.toUpperCase(), items });
+      });
+    } else if (groupBy === 'status') {
+      ['up', 'down', 'conflict', 'unknown'].forEach((st) => {
+        const items = apps.filter((a) => a.status.toLowerCase() === st);
+        if (items.length > 0) out.push({ name: st.toUpperCase(), items });
+      });
+    } else {
+      out.push({ name: '', items: apps });
+    }
+    return out;
+  }, [apps, categories, categoryMap, groupBy]);
+
+  if (apps.length === 0) {
+    return (
+      <EmptyState
+        variant={isLoading ? 'loading' : isFiltered ? 'filtered' : 'empty'}
+        onResetFilters={onResetFilters}
+      />
+    );
+  }
 
   return (
-    <div className="c025" style={{ width: '100%', boxSizing: 'border-box' }}>
-      {apps.map((app) => {
-        const statsStale = app.stats_age_sec == null || app.stats_age_sec > 15;
-
-        return (
-          <div
-            key={app.id}
-            className="c026 portly-grid-card"
-            tabIndex={0}
-            style={{
-              cursor: 'pointer',
-              transition: 'border-color 0.15s, transform 0.1s',
-            }}
-            onClick={() => onOpenDetail(app)}
-            onKeyDown={(e) => {
-              if (e.target !== e.currentTarget) return;
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onOpenDetail(app);
-              }
-            }}
-          >
-            {/* Top row */}
-            <div className="c027">
-              <AppIcon appId={app.id} name={app.name} source={app.source} size={36} className="c028" />
-              <div className="c029">
-                <button type="button" className="c030 app-name-btn" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {app.name}
-                </button>
-                <div className="c013" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {app.source === 'docker' ? (app.image || app.container_name) : (app.process_name || app.cmdline || 'Host')}
-                </div>
-              </div>
-              <div className="c031">
-                <span
-                  className="c032"
-                  style={{
-                    backgroundColor: app.status === 'unknown' ? 'var(--muted)' : (app.status === 'up' ? 'var(--success)' : (app.status === 'down' ? 'var(--danger)' : 'var(--warning)')),
-                  }}
-                />
-                <span style={{ textTransform: 'capitalize' }}>{app.status}</span>
+    <div className="services-view">
+      {groups.map((grp, idx) => (
+        <section key={grp.name || idx} className="home-section">
+          {grp.name && (
+            <div className="home-section-header">
+              <div className="home-section-toggle">
+                {grp.color && (
+                  <span className="home-section-dot" style={{ backgroundColor: grp.color }} />
+                )}
+                <span>{grp.name}</span>
+                <span className="home-section-count">{grp.items.length}</span>
               </div>
             </div>
-
-            {/* Middle row: Big Port */}
-            <div className="c033">
-              <div className="c034">{app.port || '—'}</div>
-              <div className="c035">
-                {visibleFields.source !== false && (
-                  <span className={app.source === 'docker' ? 'c040' : 'c036'} style={{ textTransform: 'capitalize' }}>
-                    {app.source}
-                  </span>
-                )}
-                {app.url_override && (
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      padding: '1px 7px',
-                      borderRadius: '6px',
-                      background: 'rgba(251, 191, 119, 0.15)',
-                      color: 'var(--warning)',
-                      border: '1px solid rgba(251, 191, 119, 0.25)',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '3px',
-                    }}
-                    title={app.url_override || app.open_url}
-                  >
-                    <Icon name="cloud" size={11} />
-                    <span>Tunnel</span>
-                  </span>
-                )}
-                {app.has_tls && (
-                  <span
-                    style={{
-                      fontSize: '10.5px',
-                      padding: '1px 6px',
-                      borderRadius: '6px',
-                      background: app.tls_expired
-                        ? 'rgba(255, 92, 92, 0.18)'
-                        : (app.tls_days_remaining !== undefined && app.tls_days_remaining <= 30)
-                        ? 'rgba(251, 191, 119, 0.18)'
-                        : 'rgba(94, 234, 212, 0.14)',
-                      color: app.tls_expired
-                        ? 'var(--danger)'
-                        : (app.tls_days_remaining !== undefined && app.tls_days_remaining <= 30)
-                        ? 'var(--warning)'
-                        : 'var(--success)',
-                      border: `1px solid ${
-                        app.tls_expired
-                          ? 'rgba(255, 92, 92, 0.3)'
-                          : (app.tls_days_remaining !== undefined && app.tls_days_remaining <= 30)
-                          ? 'rgba(251, 191, 119, 0.3)'
-                          : 'rgba(94, 234, 212, 0.25)'
-                      }`,
-                    }}
-                    title={
-                      app.tls_expired
-                        ? 'TLS Certificate Expired!'
-                        : app.tls_days_remaining !== undefined
-                        ? `TLS valid for ${app.tls_days_remaining} days`
-                        : 'TLS / SSL Enabled'
-                    }
-                  >
-                    {app.tls_expired ? <><Icon name="x" size={12} color="var(--danger)" /> Expired</> : (app.tls_days_remaining !== undefined && app.tls_days_remaining <= 30) ? <><Icon name="warning" size={12} color="var(--warning)" /> {app.tls_days_remaining}d</> : <><Icon name="lock" size={12} /> TLS</>}
-                  </span>
-                )}
-                {visibleFields.bind !== false && <span className="c037">{app.bind}</span>}
-              </div>
-            </div>
-
-            {/* Bottom row: CPU & RAM, Open */}
-            <div className="c038">
-              {visibleFields.cpuram !== false ? (
-                <span style={statsStale ? { color: 'var(--muted)' } : undefined} title={statsStale ? 'Stale or unavailable stats' : undefined}>
-                  CPU {app.cpu_percent == null ? '—' : `${app.cpu_percent}%`} &nbsp;·&nbsp; RAM {app.ram_mb == null ? '—' : `${app.ram_mb} MB`}{statsStale ? ' (stale)' : ''}
-                </span>
-              ) : <span />}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {app.source === 'host' && onAdoptApp && (
-                  <button
-                    type="button"
-                    className="c078"
-                    style={{ fontSize: '11px', padding: '2px 8px', height: '24px', color: 'var(--accent)' }}
-                    title="Adopt as Custom App"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAdoptApp(app);
-                    }}
-                  >
-                    Adopt
-                  </button>
-                )}
-                {app.open_url ? (
-                  <a
-                    href={app.open_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="c039"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    Open ↗
-                  </a>
-                ) : (
-                  <button type="button" className="c039 app-name-btn">Details</button>
-                )}
-              </div>
-            </div>
+          )}
+          <div className="services-grid">
+            {grp.items.map((app) => (
+              <AppCard
+                key={app.id}
+                app={app}
+                readOnly={readOnly}
+                safeMode={safeMode}
+                compact={density === 'compact'}
+                visibleFields={visibleFields}
+                onTogglePin={onTogglePin}
+                onStartStop={onStartStop}
+                onUnlockAndRun={onUnlockAndRun}
+                onOpenDetail={onOpenDetail}
+              />
+            ))}
           </div>
-        );
-      })}
+        </section>
+      ))}
     </div>
   );
 });
