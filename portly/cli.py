@@ -154,17 +154,36 @@ def main():
             sys.exit(1)
 
         try:
+            source = target.get("source")
             if args.command == "start":
-                if target["source"] == "docker":
+                if source == "docker":
                     res = docker_actions.start_container(target.get("container_name", ""), store)
-                else:
+                elif source == "custom":
                     res = process_actions.start_custom_app(target["id"], store)
+                else:
+                    print(
+                        f"Error: Starting unmanaged host process '{target.get('name', app_target)}' is not supported. Adopt it as a custom app first.",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
                 print(f"Success: {res}")
             else:
-                if target["source"] == "docker":
+                if source == "docker":
                     res = docker_actions.stop_container(target.get("container_name", ""), store)
-                else:
+                elif source == "custom":
                     res = process_actions.stop_custom_app(target["id"], store)
+                elif source == "host":
+                    pid = target.get("pid")
+                    if not pid:
+                        print(
+                            f"Error: Host process '{target.get('name', app_target)}' has no active PID to stop.",
+                            file=sys.stderr,
+                        )
+                        sys.exit(1)
+                    res = process_actions.kill_host_process(pid, store)
+                else:
+                    print(f"Error: Stop is not supported for source '{source}'.", file=sys.stderr)
+                    sys.exit(1)
                 print(f"Success: {res}")
         except Exception as e:
             print(f"Failed: {e}", file=sys.stderr)

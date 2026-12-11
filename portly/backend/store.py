@@ -8,7 +8,7 @@ import os
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("portly.store")
 
@@ -535,6 +535,32 @@ class Store:
                 ))
             conn.commit()
             return self.get_app(app_id) or {}
+
+    def reorder_apps(self, app_ids: List[str]) -> int:
+        """Persist sequential sort_order preferences for app IDs in a single transaction."""
+        if not app_ids:
+            return 0
+        now = time.time()
+        updated = 0
+        seen: Set[str] = set()
+        with self._get_connection() as conn:
+            for app_id in app_ids:
+                if not isinstance(app_id, str) or not app_id or app_id in seen:
+                    continue
+                seen.add(app_id)
+                cur = conn.execute(
+                    "UPDATE apps SET sort_order = ? WHERE id = ?",
+                    (updated, app_id),
+                )
+                if cur.rowcount == 0:
+                    source = "host" if app_id.startswith("host:") else ("docker" if app_id.startswith("docker:") else "custom")
+                    conn.execute(
+                        "INSERT INTO apps (id, source, sort_order, created_at) VALUES (?, ?, ?, ?)",
+                        (app_id, source, updated, now),
+                    )
+                updated += 1
+            conn.commit()
+        return updated
 
     # Categories
     def get_categories(self) -> List[Dict[str, Any]]:

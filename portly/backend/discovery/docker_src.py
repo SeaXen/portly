@@ -369,7 +369,7 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
                 stats = get_cached_container_stats(c_id)
 
                 # Process port mappings
-                found_ports = False
+                container_entries: List[Dict[str, Any]] = []
                 for c_port_proto, host_mappings in ports_dict.items():
                     if not host_mappings:
                         continue
@@ -391,8 +391,6 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
                         if host_port == 0:
                             continue
 
-                        found_ports = True
-
                         # Normalize bind
                         bind = host_ip
                         if bind in ("::", "0.0.0.0", ""):
@@ -400,10 +398,8 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
                         elif bind in ("127.0.0.1", "::1", "localhost"):
                             bind = "127.0.0.1"
 
-                        stable_id = f"docker:{name}:{c_port}/{proto}"
-
-                        results.append({
-                            "id": stable_id,
+                        container_entries.append({
+                            "id": f"docker:{name}:{c_port}/{proto}",
                             "source": "docker",
                             "name": label_name or name,
                             "container_name": name,
@@ -434,8 +430,25 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
                             "created_at": created_at,
                         })
 
+                # Keep docker:{name}:{c_port}/{proto} when unique; disambiguate colliding
+                # multi-host-port mappings to docker:{name}:{h_port}->{c_port}/{proto}.
+                if container_entries:
+                    base_counts: Dict[str, int] = {}
+                    for entry in container_entries:
+                        base_counts[entry["id"]] = base_counts.get(entry["id"], 0) + 1
+                    for entry in container_entries:
+                        if base_counts[entry["id"]] > 1:
+                            entry["id"] = f"docker:{name}:{entry['port']}->{entry['container_port']}/{entry['proto']}"
+                    disambig_counts: Dict[str, int] = {}
+                    for entry in container_entries:
+                        disambig_counts[entry["id"]] = disambig_counts.get(entry["id"], 0) + 1
+                    for entry in container_entries:
+                        if disambig_counts[entry["id"]] > 1:
+                            entry["id"] = f"{entry['id']}@{entry['bind']}"
+                    results.extend(container_entries)
+
                 # If container has no published ports, still list it under port 0 so it can be managed & monitored
-                if not found_ports:
+                if not container_entries:
                     results.append({
                         "id": f"docker:{name}:0/tcp",
                         "source": "docker",

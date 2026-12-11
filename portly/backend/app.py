@@ -114,6 +114,66 @@ def _sse_snapshot_fingerprint(
     )
 
 
+def _safe_mode_sse_fields() -> Dict[str, Any]:
+    is_safe = store.get_setting("safe_mode", "true").lower() == "true"
+    remaining = None
+    if not is_safe and _safe_mode_unlocked_at is not None:
+        try:
+            relock_sec = int(store.get_setting("auto_relock_seconds", "900"))
+        except (ValueError, TypeError):
+            relock_sec = 900
+        if relock_sec > 0:
+            remaining = max(0, int(relock_sec - (time.time() - _safe_mode_unlocked_at)))
+    return {"safe_mode": is_safe, "unlock_remaining_sec": remaining}
+
+
+def _broadcast_sse_message(payload: Dict[str, Any]) -> None:
+    if not _sse_subscribers:
+        return
+    msg_str = json.dumps(payload)
+    for q in list(_sse_subscribers):
+        try:
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            q.put_nowait(msg_str)
+        except Exception:
+            pass
+
+
+def _auto_relock_safe_mode_if_expired() -> bool:
+    """Re-lock safe mode when its unlock timeout expires and notify SSE clients."""
+    global _safe_mode_unlocked_at
+    if _safe_mode_unlocked_at is None:
+        return False
+    current_mode = store.get_setting("safe_mode", "true").lower()
+    if current_mode != "false":
+        _safe_mode_unlocked_at = None
+        return False
+    try:
+        relock_sec = int(store.get_setting("auto_relock_seconds", "900"))
+    except (ValueError, TypeError):
+        relock_sec = 900
+    if relock_sec > 0 and (time.time() - _safe_mode_unlocked_at) >= relock_sec:
+        store.set_setting("safe_mode", "true")
+        _safe_mode_unlocked_at = None
+        store.log_audit_event(
+            user="system",
+            action="auto_relock_safe_mode",
+            target="Safe mode automatically re-locked after inactivity/timeout",
+        )
+        logger.info("Safe mode automatically re-locked.")
+        _broadcast_sse_message({
+            "type": "update",
+            "safe_mode": True,
+            "unlock_remaining_sec": None,
+        })
+        return True
+    return False
+
+
 async def refresh_discovery():
     global _cached_apps, _cached_conflicts, _last_scan_time, _refresh_seq, _refresh_done_seq, _last_sse_snapshot_key
     # Coalesce trigger bursts: waiters whose trigger is already covered by a
@@ -156,23 +216,14 @@ async def refresh_discovery():
                     "message": docker_err,
                 },
                 "last_scan": _last_scan_time,
+                **_safe_mode_sse_fields(),
             }
             if apps_changed:
                 msg["apps"] = safe_apps
                 msg["conflicts"] = _cached_conflicts
             if events:
                 msg["events"] = events
-            msg_str = json.dumps(msg)
-            for q in list(_sse_subscribers):
-                try:
-                    if q.full():
-                        try:
-                            q.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass
-                    q.put_nowait(msg_str)
-                except Exception:
-                    pass
+            _broadcast_sse_message(msg)
         _refresh_done_seq = covered_seq
 
 
@@ -284,25 +335,7 @@ async def lifespan(app: FastAPI):
             maintenance_tick += 1
 
             # Auto-relock check
-            global _safe_mode_unlocked_at
-            if _safe_mode_unlocked_at is not None:
-                current_mode = store.get_setting("safe_mode", "true").lower()
-                if current_mode == "false":
-                    try:
-                        relock_sec = int(store.get_setting("auto_relock_seconds", "900"))
-                    except (ValueError, TypeError):
-                        relock_sec = 900
-                    if relock_sec > 0 and (time.time() - _safe_mode_unlocked_at) >= relock_sec:
-                        store.set_setting("safe_mode", "true")
-                        _safe_mode_unlocked_at = None
-                        store.log_audit_event(
-                            user="system",
-                            action="auto_relock_safe_mode",
-                            target="Safe mode automatically re-locked after inactivity/timeout"
-                        )
-                        logger.info("Safe mode automatically re-locked.")
-                else:
-                    _safe_mode_unlocked_at = None
+            _auto_relock_safe_mode_if_expired()
 
             # Expired session pruning (every 5 minutes = 60 ticks * 5s)
             if maintenance_tick % 60 == 0:
@@ -352,29 +385,31 @@ def _dashboard_origins() -> set:
             if dev_mode and h in ("localhost", "127.0.0.1"):
                 origins.add(f"{scheme}://{h}:5173")  # Vite dev server (proxied to the API)
     if pub:
-        origins.add(f"https://{pub}")
-        origins.add(f"http://{pub}")
+        pub_lower = pub.lower()
+        origins.add(f"https://{pub_lower}")
+        origins.add(f"http://{pub_lower}")
     return origins
 
 
+class _DynamicCORSMiddleware(CORSMiddleware):
+    """Evaluate allowed CORS origins dynamically so public_host updates apply live."""
+
+    _TEST_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        if os.getenv("PORTLY_TESTING") == "1" and self._TEST_ORIGIN_RE.fullmatch(origin):
+            return True
+        return origin.rstrip("/").lower() in {o.lower() for o in _dashboard_origins()}
+
+
 _cors_origins = _dashboard_origins()
-if os.getenv("PORTLY_TESTING") == "1":
-    # Test clients preflight from arbitrary localhost ports.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-else:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=sorted(_cors_origins),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+app.add_middleware(
+    _DynamicCORSMiddleware,
+    allow_origins=sorted(_cors_origins),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
@@ -535,14 +570,16 @@ async def security_and_csrf_middleware(request: Request, call_next):
             parsed = urlparse(value)
             return bool(parsed.netloc) and parsed.netloc.lower() == request.headers.get("host", "").lower()
 
+        allowed_origins = {o.lower() for o in _dashboard_origins()}
+
         if origin:
             if origin.strip().lower() == "null":
                 return _apply_security_headers(JSONResponse(
                     status_code=403,
                     content={"code": "CSRF_DETECTED", "message": "Origin 'null' is not authorized."}
                 ))
-            if (origin.rstrip("/") not in _cors_origins
-                    and origin.rstrip("/") != own_origin
+            if (origin.rstrip("/").lower() not in allowed_origins
+                    and origin.rstrip("/").lower() != own_origin.lower()
                     and not _same_host(origin)):
                 return _apply_security_headers(JSONResponse(
                     status_code=403,
@@ -551,20 +588,30 @@ async def security_and_csrf_middleware(request: Request, call_next):
         elif referer:
             ref = urlparse(referer)
             ref_origin = f"{ref.scheme}://{ref.netloc}".rstrip("/")
-            if (ref_origin not in _cors_origins
-                    and ref_origin != own_origin
+            if (ref_origin.lower() not in allowed_origins
+                    and ref_origin.lower() != own_origin.lower()
                     and not _same_host(ref_origin)):
                 return _apply_security_headers(JSONResponse(
                     status_code=403,
                     content={"code": "CSRF_DETECTED", "message": f"Referer '{referer}' is not authorized."}
                 ))
         elif os.getenv("PORTLY_TESTING") != "1":
-            # No Origin/Referer and no separate CSRF-token channel: refuse the
-            # cookie-authenticated mutation rather than implicitly trusting it.
-            return _apply_security_headers(JSONResponse(
-                status_code=403,
-                content={"code": "CSRF_DETECTED", "message": "Mutating requests must include an Origin or Referer header."}
-            ))
+            # Explicit Authorization: Bearer tokens are immune to ambient cookie CSRF,
+            # provided no unverified session cookie fallback can occur.
+            auth_hdr = (request.headers.get("authorization") or "").strip()
+            bearer_ok = False
+            if auth_hdr.lower().startswith("bearer "):
+                bearer_token = auth_hdr[7:].strip()
+                if bearer_token:
+                    if request.cookies.get("portly_session"):
+                        bearer_ok = bool(auth.validate_session(bearer_token))
+                    else:
+                        bearer_ok = True
+            if not bearer_ok:
+                return _apply_security_headers(JSONResponse(
+                    status_code=403,
+                    content={"code": "CSRF_DETECTED", "message": "Mutating requests must include an Origin or Referer header."}
+                ))
 
     response = await call_next(request)
     _apply_security_headers(response)
@@ -728,9 +775,13 @@ class AppPatchModel(BaseModel):
 
 class BulkActionModel(BaseModel):
     ids: List[str]
-    action: str  # move, tag, pin, hide, unhide, start, stop, restart
+    action: str  # move, tag, pin, unpin, hide, unhide, start, stop, restart
     category_id: Optional[str] = None
     tag: Optional[str] = None
+
+
+class AppReorderModel(BaseModel):
+    app_ids: List[str]
 
 
 class CustomAppModel(BaseModel):
@@ -1227,7 +1278,8 @@ async def exec_command_endpoint(
                 container_name,
                 data.command,
                 store=store,
-                timeout=exec_timeout
+                timeout=exec_timeout,
+                actor=user.get("username", "admin"),
             ),
             timeout=float(exec_timeout)
         )
@@ -1369,29 +1421,56 @@ async def patch_app(app_id: str, patch: AppPatchModel, user: Dict[str, Any] = De
     return {"status": "ok", "app": updated}
 
 
-# 2. Bulk actions
+# 2. Reorder & Bulk actions
+@app.post("/api/apps/reorder")
+async def reorder_apps_endpoint(data: AppReorderModel, user: Dict[str, Any] = Depends(require_admin)):
+    count = await asyncio.to_thread(store.reorder_apps, data.app_ids)
+    order_map = {aid: idx for idx, aid in enumerate(data.app_ids)}
+    for app_item in _cached_apps:
+        if app_item.get("id") in order_map:
+            app_item["sort_order"] = order_map[app_item["id"]]
+    await refresh_discovery()
+    return {"status": "ok", "count": count}
+
+
 @app.post("/api/apps/bulk")
 async def bulk_action(data: BulkActionModel, user: Dict[str, Any] = Depends(require_admin)):
-    action = data.action.lower()
+    action = data.action.strip().lower()
     ids = data.ids
     succeeded = []
     failed = []
 
-    if action == "move" and data.category_id:
+    if action == "move":
+        cat_id = (data.category_id or "").strip()
+        if not cat_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "INVALID_BULK_ACTION", "message": "category_id is required for 'move' action."},
+            )
         for app_id in ids:
-            store.upsert_app_override(app_id, category_id=data.category_id)
+            store.upsert_app_override(app_id, category_id=cat_id)
             succeeded.append(app_id)
-    elif action == "tag" and data.tag:
+    elif action == "tag":
+        tag = (data.tag or "").strip()
+        if not tag:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "INVALID_BULK_ACTION", "message": "tag is required for 'tag' action."},
+            )
         for app_id in ids:
             app_meta = store.get_app(app_id) or {}
             tags = list(app_meta.get("tags") or [])
-            if data.tag not in tags:
-                tags.append(data.tag)
+            if tag not in tags:
+                tags.append(tag)
                 store.upsert_app_override(app_id, tags=tags)
             succeeded.append(app_id)
     elif action == "pin":
         for app_id in ids:
             store.upsert_app_override(app_id, pinned=True)
+            succeeded.append(app_id)
+    elif action == "unpin":
+        for app_id in ids:
+            store.upsert_app_override(app_id, pinned=False)
             succeeded.append(app_id)
     elif action == "hide":
         for app_id in ids:
@@ -1431,6 +1510,11 @@ async def bulk_action(data: BulkActionModel, user: Dict[str, Any] = Depends(requ
             except Exception as e:
                 logger.warning(f"Error in bulk action for {app_id}: {e}")
                 failed.append({"id": app_id, "error": str(e)})
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "INVALID_BULK_ACTION", "message": f"Unsupported bulk action '{data.action}'."},
+        )
 
     await refresh_discovery()
     return {"status": "ok", "succeeded": succeeded, "failed": failed, "count": len(succeeded)}
@@ -1610,7 +1694,8 @@ async def change_port_endpoint(
                 data.host_port,
                 plan["target_container_port"],
                 data.bind,
-                store
+                store,
+                actor=user.get("username", "admin"),
             )
             await refresh_discovery()
             return res
@@ -1746,11 +1831,20 @@ async def apply_update_endpoint(app_id: str, user: Dict[str, Any] = Depends(requ
     c_name = _docker_container_name(app_id)
     client = get_docker_client()
     if not client:
-        return {"status": "ok", "message": "Docker is not available on this host. Image update skipped."}
+        raise HTTPException(status_code=503, detail={"code": "DOCKER_UNAVAILABLE", "message": "Docker is not available on this host."})
     try:
         res = await asyncio.to_thread(docker_actions.apply_image_update, c_name, store, actor=user.get("username", "admin"))
+        if isinstance(res, dict) and res.get("status") == "error":
+            raise HTTPException(status_code=500, detail={"code": "UPDATE_FAILED", "message": res.get("message", "Image update failed.")})
         await refresh_discovery()
         return res
+    except HTTPException:
+        raise
+    except RuntimeError as e:
+        msg = str(e)
+        if "not available" in msg.lower():
+            raise HTTPException(status_code=503, detail={"code": "DOCKER_UNAVAILABLE", "message": msg})
+        raise HTTPException(status_code=500, detail={"code": "UPDATE_FAILED", "message": msg})
     except Exception as e:
         raise HTTPException(status_code=500, detail={"code": "UPDATE_FAILED", "message": str(e)})
 
@@ -1815,40 +1909,106 @@ async def execute_compose_action_endpoint(
 
 
 # Compose Stacks Management
+def _container_labels(c: Any) -> Dict[str, str]:
+    labels = getattr(c, "labels", None)
+    if isinstance(labels, dict):
+        return labels
+    attrs = getattr(c, "attrs", None) or {}
+    return ((attrs.get("Config") or {}).get("Labels") or {})
+
+
+def _summarize_compose_project(containers: List[Any]) -> Dict[str, Any]:
+    running_count = 0
+    ports_list: List[int] = []
+    working_dir = ""
+    config_file = ""
+    for c in containers:
+        if str(getattr(c, "status", "")).lower() == "running":
+            running_count += 1
+        labels = _container_labels(c)
+        if not working_dir:
+            working_dir = labels.get("com.docker.compose.project.working_dir", "") or ""
+        if not config_file:
+            config_file = labels.get("com.docker.compose.project.config_files", "") or ""
+        attrs = getattr(c, "attrs", None) or {}
+        ports_dict = (attrs.get("NetworkSettings") or {}).get("Ports") or {}
+        if not ports_dict or not any(ports_dict.values()):
+            ports_dict = (attrs.get("HostConfig") or {}).get("PortBindings") or {}
+        for maps in ports_dict.values():
+            if not maps:
+                continue
+            for m in maps:
+                hp = m.get("HostPort")
+                try:
+                    hp_int = int(hp)
+                except (ValueError, TypeError):
+                    continue
+                if hp_int > 0 and hp_int not in ports_list:
+                    ports_list.append(hp_int)
+    return {
+        "containers_running": running_count,
+        "ports": sorted(ports_list),
+        "status": "running" if running_count > 0 else "stopped",
+        "working_dir": working_dir,
+        "config_file": config_file,
+    }
+
+
+def _collect_compose_projects(client: Any) -> Dict[str, List[Any]]:
+    by_project: Dict[str, List[Any]] = {}
+    if not client:
+        return by_project
+    try:
+        for c in client.containers.list(all=True):
+            proj = _container_labels(c).get("com.docker.compose.project")
+            if proj:
+                by_project.setdefault(proj, []).append(c)
+    except Exception:
+        pass
+    return by_project
+
+
+def _build_discovered_stack_entry(name: str, containers: List[Any]) -> Dict[str, Any]:
+    summary = _summarize_compose_project(containers)
+    return {
+        "name": name,
+        "compose_yaml": "",
+        "status": summary["status"],
+        "containers_running": summary["containers_running"],
+        "ports": summary["ports"],
+        "created_at": 0,
+        "updated_at": 0,
+        "compose_source": "discovered",
+        "source": "discovered",
+        "working_dir": summary["working_dir"],
+        "config_file": summary["config_file"],
+    }
+
+
 @app.get("/api/stacks")
 async def list_compose_stacks_endpoint(user: Dict[str, Any] = Depends(require_auth)):
     stacks = store.get_compose_stacks()
     client = get_docker_client()
-    # One containers.list for all stacks (was N+1: one filtered call per stack).
-    by_project: Dict[str, List[Any]] = {}
-    if client and stacks:
-        try:
-            conts = await asyncio.to_thread(client.containers.list, all=True)
-            for c in conts:
-                proj = (c.labels or {}).get("com.docker.compose.project")
-                if proj:
-                    by_project.setdefault(proj, []).append(c)
-        except Exception:
-            pass
+    by_project = await asyncio.to_thread(_collect_compose_projects, client) if client else {}
+
+    seen_names = set()
     for s in stacks:
-        running_count = 0
-        ports_list = []
-        for c in by_project.get(s["name"], []):
-            if c.status == "running":
-                running_count += 1
-            for port_spec, maps in (c.attrs.get("NetworkSettings", {}).get("Ports") or {}).items():
-                if maps:
-                    for m in maps:
-                        hp = m.get("HostPort")
-                        try:
-                            hp_int = int(hp)
-                        except (ValueError, TypeError):
-                            continue
-                        if hp_int not in ports_list:
-                            ports_list.append(hp_int)
-        s["containers_running"] = running_count
-        s["ports"] = sorted(ports_list)
-        s["status"] = "running" if running_count > 0 else "stopped"
+        seen_names.add(s["name"])
+        summary = _summarize_compose_project(by_project.get(s["name"], []))
+        s["containers_running"] = summary["containers_running"]
+        s["ports"] = summary["ports"]
+        s["status"] = summary["status"]
+        if summary["working_dir"]:
+            s["working_dir"] = summary["working_dir"]
+        if summary["config_file"]:
+            s["config_file"] = summary["config_file"]
+        s["compose_source"] = "portly"
+        s["source"] = "portly"
+
+    for proj in sorted(by_project.keys()):
+        if proj in seen_names:
+            continue
+        stacks.append(_build_discovered_stack_entry(proj, by_project[proj]))
     return {"stacks": stacks}
 
 
@@ -1867,9 +2027,16 @@ def _require_valid_stack_name(name: str):
 async def get_compose_stack_endpoint(name: str, user: Dict[str, Any] = Depends(require_auth)):
     _require_valid_stack_name(name)
     stack = store.get_compose_stack(name)
-    if not stack:
-        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"Stack '{name}' not found"})
-    return stack
+    if stack:
+        stack["compose_source"] = "portly"
+        stack["source"] = "portly"
+        return stack
+    client = get_docker_client()
+    if client:
+        by_project = await asyncio.to_thread(_collect_compose_projects, client)
+        if name in by_project:
+            return _build_discovered_stack_entry(name, by_project[name])
+    raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"Stack '{name}' not found"})
 
 
 @app.post("/api/stacks")
@@ -1918,19 +2085,56 @@ async def delete_compose_stack_endpoint(name: str, user: Dict[str, Any] = Depend
 async def execute_stack_action_endpoint(name: str, data: StackActionModel, user: Dict[str, Any] = Depends(require_admin)):
     _require_valid_stack_name(name)
     action = data.action.lower().strip()
+    if action not in ("up", "down", "stop", "restart"):
+        raise HTTPException(status_code=400, detail={"code": "INVALID_ACTION", "message": f"Unsupported stack action: {data.action}"})
+
     stack = store.get_compose_stack(name)
+    client = get_docker_client()
+    is_discovered = False
     if not stack:
-        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"Stack '{name}' not found"})
-    
+        if client:
+            by_project = await asyncio.to_thread(_collect_compose_projects, client)
+            is_discovered = name in by_project
+        if not is_discovered:
+            raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"Stack '{name}' not found"})
+
     if store.get_setting("safe_mode", "true").lower() == "true":
         raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": "Safe mode is ON. Unlock safe mode to execute stack actions."})
 
-    res = await asyncio.to_thread(
-        docker_actions.execute_stack_file_action, name, stack["compose_yaml"], action,
-        data_dir=os.path.dirname(store.db_path),
-    )
+    if not client:
+        raise HTTPException(status_code=503, detail={"code": "DOCKER_UNAVAILABLE", "message": "Docker is not available on this host."})
+
+    actor = user.get("username", "admin")
+    try:
+        if stack:
+            res = await asyncio.to_thread(
+                docker_actions.execute_stack_file_action, name, stack["compose_yaml"], action,
+                data_dir=os.path.dirname(store.db_path),
+            )
+        else:
+            compose_act = "start" if action == "up" else action
+            res = await asyncio.to_thread(docker_actions.manage_compose_stack, name, compose_act, store, actor=actor)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": str(e)})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail={"code": "INVALID_ACTION", "message": str(e)})
+    except RuntimeError as e:
+        msg = str(e)
+        if "not available" in msg.lower():
+            raise HTTPException(status_code=503, detail={"code": "DOCKER_UNAVAILABLE", "message": msg})
+        raise HTTPException(status_code=500, detail={"code": "STACK_ACTION_FAILED", "message": msg})
+    except Exception as e:
+        raise HTTPException(status_code=500, detail={"code": "STACK_ACTION_FAILED", "message": str(e)})
+
+    store.log_audit_event(user=actor, action="stack_action", target=f"Stack '{name}' action '{action}': {res.get('status')}")
+    status_val = str(res.get("status", "")).lower()
+    if status_val in ("error", "failed"):
+        msg = res.get("message") or f"Stack '{name}' {action} failed"
+        if "not found in path" in msg.lower() or "not available" in msg.lower():
+            raise HTTPException(status_code=503, detail={"code": "DOCKER_UNAVAILABLE", "message": msg, "output": res.get("output", "")})
+        raise HTTPException(status_code=500, detail={"code": "STACK_ACTION_FAILED", "message": msg, "output": res.get("output", "")})
+
     await refresh_discovery()
-    store.log_audit_event(user=user.get("username", "admin"), action="stack_action", target=f"Stack '{name}' action '{action}': {res.get('status')}")
     return res
 
 
@@ -1948,7 +2152,8 @@ async def deploy_container_endpoint(
             env=data.env,
             volumes=data.volumes,
             restart_policy=data.restart_policy,
-            store=store
+            store=store,
+            actor=user.get("username", "admin"),
         )
         await refresh_discovery()
         return res
@@ -2326,6 +2531,7 @@ async def update_settings_endpoint(settings_dict: Dict[str, Any], user: Dict[str
             _safe_mode_unlocked_at = time.time()
         else:
             _safe_mode_unlocked_at = None
+        _broadcast_sse_message({"type": "update", **_safe_mode_sse_fields()})
     store.log_audit_event(user=user.get("username", "admin"), action="settings_update", target=", ".join(sorted(normalized.keys())))
     return store.get_settings()
 
@@ -2774,6 +2980,7 @@ async def sse_stream(request: Request, user: Dict[str, Any] = Depends(require_au
             "message": docker_err,
         },
         "last_scan": _last_scan_time,
+        **_safe_mode_sse_fields(),
     }
     initial_msg = json.dumps(initial_payload)
 

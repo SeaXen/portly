@@ -36,21 +36,40 @@ def _safe_regex_match(pattern: str, target: str) -> bool:
         return False
 
 
+def _match_text_op(op: str, rule_val_raw: str, rule_val: str, target_raw: str) -> bool:
+    target = target_raw.lower()
+    if op == "contains":
+        return rule_val in target
+    if op == "equals":
+        return rule_val == target
+    if op == "startswith":
+        return target.startswith(rule_val)
+    if op == "regex":
+        return _safe_regex_match(rule_val_raw, target_raw)
+    return False
+
+
 def match_rule(app: Dict[str, Any], rule: Dict[str, Any]) -> bool:
     """Checks if an app matches a single rule."""
-    field = rule.get("field", "").lower()
-    op = rule.get("operator", "contains").lower()
-    rule_val = str(rule.get("value", "")).strip().lower()
+    field = str(rule.get("field") or "").lower()
+    op = str(rule.get("operator") or "contains").lower()
+    raw_val = rule.get("value")
+    if raw_val is None:
+        return False
+    rule_val_raw = str(raw_val).strip()
+    if not rule_val_raw or not field:
+        return False
+    rule_val = rule_val_raw.lower()
 
-    target_val = ""
+    target_raw = ""
     if field == "image":
-        target_val = str(app.get("image", "")).lower()
+        target_raw = str(app.get("image") or "")
     elif field == "process":
-        target_val = str(app.get("process_name", "") or app.get("name", "")).lower()
+        target_raw = str(app.get("process_name") or app.get("name") or "")
     elif field == "cmdline":
-        target_val = str(app.get("cmdline", "")).lower()
+        target_raw = str(app.get("cmdline") or "")
     elif field == "compose_project":
-        target_val = str(app.get("compose_project", "")).lower()
+        target_raw = str(app.get("compose_project") or "")
     elif field == "port":
         port = app.get("port")
         if port is None:
@@ -75,23 +94,19 @@ def match_rule(app: Dict[str, Any], rule: Dict[str, Any]) -> bool:
         return False
     elif field == "label":
         labels = app.get("labels") or {}
+        if not isinstance(labels, dict):
+            return False
         for k, v in labels.items():
-            if rule_val in str(k).lower() or rule_val in str(v).lower():
+            k_str = str(k)
+            v_str = str(v)
+            candidates = (k_str, v_str, f"{k_str}={v_str}") if "=" in rule_val_raw else (k_str, v_str)
+            if any(_match_text_op(op, rule_val_raw, rule_val, cand) for cand in candidates):
                 return True
         return False
     else:
-        target_val = str(app.get(field, "")).lower()
+        target_raw = str(app.get(field) or "")
 
-    if op == "contains":
-        return rule_val in target_val
-    elif op == "equals":
-        return rule_val == target_val
-    elif op == "startswith":
-        return target_val.startswith(rule_val)
-    elif op == "regex":
-        return _safe_regex_match(rule.get("value", ""), target_val)
-
-    return False
+    return _match_text_op(op, rule_val_raw, rule_val, target_raw)
 
 
 def categorize_app(app: Dict[str, Any], rules: List[Dict[str, Any]]) -> str:

@@ -425,7 +425,9 @@ def plan_port_change(
     if app_id.startswith("docker:"):
         parts = app_id.split(":")
         container_name = parts[1] if len(parts) > 1 else ""
-        c_port_proto = parts[2] if len(parts) > 2 else ""
+        raw_port_spec = parts[2] if len(parts) > 2 else ""
+        raw_port_spec = raw_port_spec.split("@", 1)[0]
+        c_port_proto = raw_port_spec.split("->", 1)[1] if "->" in raw_port_spec else raw_port_spec
         proto = c_port_proto.split("/")[1].lower() if "/" in c_port_proto else "tcp"
 
         client = get_docker_client()

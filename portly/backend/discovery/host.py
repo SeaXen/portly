@@ -300,4 +300,12 @@ def discover_host_ports() -> List[Dict[str, Any]]:
             "created_at": pinfo.get("create_time") or time.time(),
         })
 
+    # Disambiguate colliding stable IDs (e.g. same binary binding 0.0.0.0 and 127.0.0.1 on the same port).
+    id_counts: Dict[str, int] = {}
+    for entry in results:
+        id_counts[entry["id"]] = id_counts.get(entry["id"], 0) + 1
+    for entry in results:
+        if id_counts[entry["id"]] > 1:
+            entry["id"] = f"{entry['id']}@{entry['bind']}"
+
     return results

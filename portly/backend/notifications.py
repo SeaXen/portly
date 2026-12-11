@@ -272,7 +272,20 @@ def detect_changes(current_apps: List[Dict[str, Any]], current_conflicts: List[D
         if port > 0:
             current_ports_map[(port, a.get("proto", "tcp").lower(), a.get("id", ""))] = a.get("name", "App")
 
-    current_cont_map = {a["id"]: a.get("status", "up") for a in current_apps if a.get("source") == "docker"}
+    # Deduplicate container state by container_id so multi-port containers emit once.
+    current_cont_map: Dict[str, str] = {}
+    cont_meta: Dict[str, Tuple[str, str]] = {}
+    for a in current_apps:
+        if a.get("source") == "docker":
+            app_id = a.get("id", "")
+            c_key = a.get("container_id") or a.get("container_name")
+            if not c_key and app_id.startswith("docker:") and len(app_id.split(":")) > 1:
+                c_key = app_id.split(":")[1]
+            c_key = c_key or app_id
+            if c_key and c_key not in current_cont_map:
+                current_cont_map[c_key] = a.get("status", "up")
+                display_name = a.get("container_name") or a.get("name") or c_key
+                cont_meta[c_key] = (app_id or c_key, display_name)
 
     current_conflicts_map: Dict[Tuple[int, str], str] = {}
     for c in current_conflicts:
@@ -303,14 +316,20 @@ def detect_changes(current_apps: List[Dict[str, Any]], current_conflicts: List[D
             events_emitted.append(evt)
             dispatch_webhook_async("port_closed", msg, store, {"port": port, "proto": proto, "name": name, "app_id": app_id})
 
-    # Check for container state changes
+    # Check for container state changes (deduplicated per container)
     for c_id, status in current_cont_map.items():
         old_status = _previous_container_states.get(c_id)
         if old_status and old_status != status:
-            msg = f"Container {c_id} state changed from {old_status} to {status}"
-            evt = store.log_event("container_state", msg, app_id=c_id)
+            app_id_for_evt, display_name = cont_meta.get(c_id, (c_id, c_id))
+            msg = f"Container {display_name} state changed from {old_status} to {status}"
+            evt = store.log_event("container_state", msg, app_id=app_id_for_evt)
             events_emitted.append(evt)
-            dispatch_webhook_async("container_state", msg, store, {"container": c_id, "from": old_status, "to": status})
+            dispatch_webhook_async(
+                "container_state",
+                msg,
+                store,
+                {"container": display_name, "container_id": c_id, "from": old_status, "to": status},
+            )
 
     # Check for newly discovered conflicts
     for (port, proto), apps in current_conflicts_map.items():
