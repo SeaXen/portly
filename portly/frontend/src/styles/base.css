@@ -30,6 +30,47 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+:root {
+  --tap: 44px;
+}
+
+.app-tile {
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.app-tile-trigger {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.app-tile-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+  background: var(--muted);
+}
+
+.app-tile-dot.is-up { background: var(--success); }
+.app-tile-dot.is-down { background: var(--danger); }
+.app-tile-dot.is-conflict,
+.app-tile-dot.is-slow { background: var(--warning); }
+
 h1,
 h2,
 h3,
