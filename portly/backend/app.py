@@ -101,6 +101,8 @@ _SSE_VOLATILE_FIELDS = (
     "block_read_mb",
     "block_write_mb",
     "latency_ms",
+    "health_latency_ms",
+    "health_checked_at",
 )
 
 
