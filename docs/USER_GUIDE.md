@@ -40,21 +40,25 @@ When run in Docker (`PORTLY_MODE=server`) or with `--mode server`:
 
 ## 3. Navigating the Dashboard
 
-### Views & Layout
-- **Overview:** System health KPIs, CPU/RAM/Disk/Net sparklines, category breakdown, and recent activity feed.
-- **Ports (Table / Grid / List / Board):**
-  - **Table View:** Full sortable columns, multi-select bulk actions, density switcher (`Compact` / `Comfy`), and inline Start/Stop/Logs triggers.
-  - **Grid View:** Visual service tiles highlighting host port, live status indicator, CPU/RAM, TLS expiry badge, and direct **Open** link.
-  - **List View:** Dense summary list for quick scanning.
-  - **Board View:** Drag-and-drop Kanban columns grouped by Category (supports manual re-categorization).
-- **Docker:** Filtered view showing only discovered Docker containers.
+### Views & Launcher Layouts
+- **Home Launcher:** Choose any of **6 layouts** in **Settings → Appearance**:
+  - **Compact Dock (`d`, default):** Dense app-icon grid with Favorites pinned row, `Recent`, `Running`, `Docker`, `Host`, `Custom`, and `Show system ports (N)` filter chips.
+  - **App Store (`a`):** Featured spotlight cards and categorized app store rows with 1-click Open / Start actions.
+  - **Dashboard (`b`):** Live CPU/Memory/Disk/Listening metrics ribbon paired with grouped service tiles.
+  - **Split (`c`):** Master-detail desktop workspace with live right-hand service inspector pane.
+  - **Terminal (`e`):** Monospace power-user launcher with `j`/`k`/`Enter`/`/` keyboard navigation and `d` inspector shortcut.
+  - **Glass Bento (`f`):** Live clock, system meters, favorites pad, and frosted service tiles.
+- **System Port Hiding:** Low-level system ports (`22`, `53`, `67`, `68`, `111`, `123`, `137–139`, `445`, `631`, `5353`, plus optional extra comma-separated ports in Settings) are hidden from Home & Services by default unless hosting a web app, pinned, or in conflict — click **Show system ports (N)** anytime to reveal them.
+- **Services (Table / Grid / List / Board):**
+  - **Table View:** Full sortable columns, multi-select bulk actions, density switcher (`Compact` / `Comfy`), inline Start/Stop/Logs triggers, and responsive **Mobile Service Cards** (`<700px`).
+  - **Grid / List / Board Views:** Visual service tiles, dense summaries, and drag-and-drop Kanban columns grouped by Category.
 - **Stacks:** Create, preflight-check, edit, start (`up`), `restart`, `stop`, and tear down (`down`) managed `docker-compose.yml` stacks directly from Portly.
-- **Conflicts:** Side-by-side port collision inspector plus **Reserved Ports** registry so teams don't accidentally assign colliding ports to future services.
-- **History:** Live timeline of discovered port openings/closings, container state changes, and conflict resolution events.
+- **Conflicts:** Side-by-side port collision inspector (with suggested free replacement ports) plus **Reserved Ports** registry.
+- **Activity:** Live day-grouped timeline of discovered port openings/closings, container state changes, and audit actions with `"Since your last visit"` tracking and filter chips.
 
-### Custom Views, Tags & Categories
-- Use the top **Saved Views** strip (`All ports`, `Dev only`, `Exposed 0.0.0.0`, `Docker`, or click **+ Save View**) to bookmark filtered/sorted workspaces.
-- Open **Customize** (top bar / toolbar) to switch between **Dark**, **Light**, **OLED**, and **System** themes, pick custom accent colors, toggle visible columns, and configure **Auto-Categorization Rules**.
+### Custom Views, Themes & Categories
+- Use the **Services** view presets (`All ports`, `Dev only`, `Exposed 0.0.0.0`, `Docker`, or click **+ Save View**) to bookmark filtered/sorted workspaces.
+- Open **Settings** (`CustomizeDrawer`) to pick any of the **6 Layouts**, **10 Themes** (**Light**, **Dark**, **OLED Black**, **Midnight Blue**, **Nord**, **Dracula**, **Solarized**, **Rosé**, **Forest**, **Sunset**, plus **System Auto**), custom accent swatches, extra system ports to hide, notification rules, and **JSON Backup Export/Import**.
 
 ---
 
@@ -73,7 +77,7 @@ To make changes:
 ## 5. Managing Apps & Services
 
 ### Inspecting a Service
-Click any app name to open its **Detail Modal**:
+Click any app tile or name (or visit `/app/<id>` directly) to open its **Service Inspector** — a slide-over drawer on desktop/tablet or a dedicated full page with a `‹ Back` header on phones:
 - **Logs:** Real-time log tailing with `auto-follow`, level filtering (`Info`, `Warn`, `Error`), regex search, line wrapping, and one-click download/copy.
 - **Ports:** Check availability on `0.0.0.0` or `127.0.0.1` and remap Docker or Custom App host ports (with snapshot rollback support for Docker containers). *Note: raw unmanaged host OS processes cannot have their socket rewritten directly — adopt them as a Custom App first.*
 - **Cloudflare / Tunnels:** Store a public `https://...` override URL so cards link directly to your exposed domain instead of `:port`.

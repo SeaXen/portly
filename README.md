@@ -200,6 +200,8 @@ portly reset-setup-token
 
 Portly is engineered to run unobtrusively alongside your workloads with minimal CPU, RAM, and disk I/O:
 
+- **Home Launcher & 6 Switchable Views:** Choose between **Compact Dock** (default), **App Store**, **Dashboard**, **Split Master-Detail**, **Terminal**, and **Glass Bento**, with smart app grouping, system port filtering (`Show system ports`), and 10 switchable themes (**Light**, **Dark**, **OLED**, **Midnight**, **Nord**, **Dracula**, **Solarized**, **Rosé**, **Forest**, **Sunset**, plus **System Auto**).
+- **Mobile-First & Responsive Inspector:** Desktop/tablet slide-over **App Detail Drawer** becomes a full `/app/<id>` page on phones alongside a 5-item **BottomNav**, touch-friendly `.svc-card` views, and pull-to-refresh.
 - **Single-process serving:** FastAPI serves both REST/SSE APIs and the pre-built static Vite bundle (`portly/frontend/dist`) on a single port (`5533`) — zero separate Nginx/Node runtime processes needed in production.
 - **SQLite WAL + Targeted Indexes:** All state lives in SQLite (`WAL` mode + `NORMAL` sync) with covering indexes on `events(ts)`, `events(type, id)`, `health_history(app_id, ts)`, `health_history(app_id, id)`, `sessions(expires_at)`, and `port_reservations(port, proto)`. Custom app health snapshots load in a single batch query (`get_all_latest_health()`).
 - **Idle-Aware Background Polling:** When dashboard tabs/SSE streams are connected, discovery refreshes every `3s` (configurable) and container stats every `4s`. When **no UI clients are connected**, background discovery and Docker stats automatically scale down polling frequency to cut idle CPU & Docker daemon load while preserving live freshness.

@@ -4,7 +4,17 @@ All notable changes to Portly are documented in this file.
 
 ## [Unreleased]
 
-### ⚡ Feature Enhancements
+### 🎨 v3 Launcher Redesign & UX Overhaul
+- **6 Switchable Home Layouts**: Added **Compact Dock (`d`, default)**, **App Store (`a`)**, **Dashboard (`b`)**, **Split Master-Detail (`c`)**, **Terminal (`e`, keyboard `j`/`k`/Enter/`/` navigation)**, and **Glass Bento (`f`)** in Settings and persisted via `settings.layout`.
+- **10 Themes + System Auto + Accent Picker**: Expanded themes to **Light**, **Dark**, **OLED Black**, **Midnight Blue**, **Nord**, **Dracula**, **Solarized**, **Rosé**, **Forest**, **Sunset**, and **System Auto** (`loadThemeCss` code-splits optional theme stylesheets), plus instant `localStorage` flash prevention and fixed `settings.accent` persistence.
+- **Friendly Launcher & System Port Filtering**: Added `identity.py` friendly app grouping and multi-port badges (`+N`), `webprobe.py` HTTP/HTTPS reachability detection (`Copy address` for non-web TCP listeners vs `Open ↗` for web apps, remote LAN URL host rewriting), and default hiding of 12 system ports (`22, 53, 67, 68, 111, 123, 137–139, 445, 631, 5353`) with an instant `Show system ports (N)` toggle and custom `system_ports_extra` setting.
+- **Responsive Detail Drawer & Deep Links**: Clicking any app opens a right-hand drawer on desktop/tablet and a dedicated full-page route `/app/<id>` with sticky `‹ Back` navigation on phones (`<700px`), complete with `Copy link`, Web Share API `Share`, and inline 1-click Safe Mode unlock.
+- **Mobile-First Phone Shell**: Added a 5-item `BottomNav` (`<700px`, ≥ 44px tap targets), `More` sheet, mobile `.svc-card` service cards, filter bottom sheets, pull-to-refresh gesture, and mobile toast offset clearance.
+- **Activity, History, Custom Icon & PWA Enhancements**: Added `Recent` launcher filter chip, live custom icon URL preview & scheme validation (`http://`, `https://`, `/icons/`), once-per-session new-app toast with `Add to library`, grouped day sections + `"Since your last visit"` divider in Activity, empty conflict states with suggested free ports, and PWA manifest shortcuts (`sw.js` `portly-v6`).
+
+### ⚡ Performance, Resource & Accessibility Fixes
+- **Lower Idle CPU, RSS & SSE Churn**: Fixed false active-window polling at server boot (`_last_client_activity`), paused idle Docker stats condition wakeups at 0 clients, added startup WebProbe sweep, lazy-loaded `cryptography` in `tls_inspector.py`, added `ram_limit_mb`/`health_*` to `_SSE_VOLATILE_FIELDS`, paused SSE when browser tabs are hidden (`0` hidden updates/min), and code-split eager JS/CSS to `<= 100 KB` / `<= 10 KB` gzip.
+- **WCAG 2.0 AA Accessibility**: Verified 0 serious/critical `axe-core` violations across all 6 layouts × `{light, dark, nord}` × `{1440, 390}`, improved accent contrast on Dark/OLED/Nord, added keyboard `tabIndex={0}` on scrollable `<pre>` code blocks, added status dot `role="img"` labels, and expanded `prefers-reduced-motion` support.
 - **Themes**: Added System (follows OS colour scheme) and OLED (true-black) themes alongside Dark/Light, with a theme selector in the Customize drawer.
 - **Custom Accent**: Added a custom accent colour picker; accent now recolours buttons, active states, rings and scrollbars instead of only the focus ring.
 - **Bundled Fonts**: Inter and JetBrains Mono are self-hosted, so the designed typography works offline.

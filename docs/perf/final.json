@@ -1,0 +1,33 @@
+{
+  "backend_idle_rss_mb": 71.34,
+  "backend_idle_cpu_pct": 1.35,
+  "js_gzip_kb": 95.45,
+  "css_gzip_kb": 8.92,
+  "sse_snapshot_events_per_min_idle": 1.0,
+  "sse_stats_events_per_min_idle": 15.0,
+  "sse_bytes_per_min_idle": 186613,
+  "hidden_tab_updates_per_min": 0.0,
+  "lighthouse_mobile_perf": null,
+  "cpu_reading_samples": [
+    12.1,
+    12.1,
+    12.1,
+    12.1,
+    12.1,
+    12.1,
+    12.1,
+    12.1,
+    12.1,
+    15.2,
+    15.2,
+    15.2,
+    15.2,
+    15.2,
+    15.2,
+    15.2,
+    15.2,
+    15.2,
+    15.2,
+    15.2
+  ]
+}

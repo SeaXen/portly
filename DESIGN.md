@@ -134,34 +134,35 @@ Three curated themes remap the exact same semantic CSS custom properties in `por
 
 ## App Shell & Spatial Architecture
 
-### Collapsible Sidebar Rail (`.app-sidebar`)
-- **Width**: `220px` expanded (`--sidebar-width`), `60px` icon rail collapsed (`--sidebar-collapsed-width`), and slide-over drawer at `<= 720px`.
-- **5 Primary Destinations**: `Home` (default launcher), `Services` (Table/Grid/List/Board ops), `Stacks` (Compose YAML editor & lifecycle), `Conflicts` (collisions & port reservation registry), and `Activity` (live change log).
+### Collapsible Sidebar Rail (`.app-sidebar`) & Mobile BottomNav (`.bottom-nav`)
+- **Desktop (`>= 700px`)**: `220px` expanded (`--sidebar-width`), `60px` icon rail collapsed (`--sidebar-collapsed-width`).
+- **Phone (`< 700px`)**: Persistent 5-item `BottomNav` (`Home`, `Apps`, `Stacks`, `Alerts`, `More` bottom sheet, each `>= 44px` tap target) replaces the sidebar rail so single-handed navigation fits comfortably without horizontal overflow.
+- **5 Primary Destinations**: `Home` (6-layout launcher), `Services` (`Apps`: Table/Mobile Cards/Grid/List/Board ops), `Stacks` (Compose YAML editor & lifecycle), `Conflicts` (collisions & port reservation registry), and `Activity` (grouped timeline with `"Since your last visit"` tracking).
 - **Categories & Persistent Footer**: Collapsible category list with a single `+` create button and hover edit/delete icons; persistent footer holding the `Safe Mode` status pill/toggle (with auto-relock timer), `Settings` (`CustomizeDrawer`), and `Users` (`UserManagementDrawer`, admin-only).
 
 ### 56px Sticky TopBar (`.app-topbar`)
-- **Left**: Mobile menu toggle (`<= 720px`), current section `<h1>` title, and pulsing live SSE badge (`Live · Xs` or `Reconnecting`).
-- **Center**: `⌘K` Command Palette trigger (`.topbar-search-trigger`) opening instant app launch, view switching, and quick actions.
+- **Left**: Current section `<h1>` title and pulsing live SSE badge (`Live · Xs` or `Reconnecting`, desktop).
+- **Center**: `⌘K` Command Palette trigger (`.topbar-search-trigger`) opening instant app launch, view switching, and quick actions (collapsed to compact icon buttons on phones).
 - **Right**:
-  - **Inline Telemetry Ribbon** (`.telemetry-ribbon`): Single-line pill displaying `CPU · RAM · Disk · Up` (responsive trimming of Disk `<= 1200px` and RAM `<= 1024px`, hidden `<= 720px` where System Drawer remains accessible). Clicking opens `SystemDrawer`.
-  - **Utility Controls**: 4-mode theme cycler (`dark` / `light` / `oled` / `system`), Kiosk mode toggle (`Shift+K`), Rescan button, Export/Backup dropdown (CSV, Markdown, JSON backup, Restore), Sign Out, and primary `+ Add App` button.
+  - **Inline Telemetry Ribbon** (`.telemetry-ribbon`): Single-line pill displaying `CPU · RAM · Disk · Up`. Clicking opens `SystemDrawer`.
+  - **Utility Controls**: Labeled `More actions (⋯)` dropdown menu (Theme Cycle, Kiosk `Shift+K`, Rescan, System Telemetry, Keyboard Shortcuts, Settings, Sign Out) plus primary `+ Add App` button.
 
 ## Primary Views & Interaction Model
 
-### Home Launcher (`HomeView` + `AppCard`)
+### Home Launcher (`HomeView` + 6 Layouts)
 - **Conditional Attention Banner** (`.attention-banner`): Appears only when Docker is unreachable, port conflicts exist, TLS certs are expired/expiring (`<= 30d`), or a pinned service is down — with direct 1-click remediation buttons (`Fix conflicts`, `Fix TLS`, `Inspect <name>`, `Check Stacks`).
-- **Quick Filter Bar**: Pill chips (`All`, `Running`, `Docker`, `Host`, `Custom`), `Comfy`/`Compact` density toggle, and shortcut to `Services view`.
-- **Pinned & Category Grids**: Collapsible `Pinned` favorites grid (`.home-pinned-grid`) followed by category sections (`.home-card-grid`) supporting HTML5 drag-and-drop card reordering (`reorderApps`) and cross-category moves.
-- **1-Click Launch vs Inspect**: Every `.app-card` separates the primary launch link (`<a class="app-card-launch">` opening HTTP/HTTPS services in a new tab) from the dedicated `Inspect` action button (`.btn-icon`, opening `AppDetailDrawer`), keeping card containers free of `role="button"` so nested buttons and links remain valid HTML and keyboard-accessible.
+- **Quick Filter Bar**: Pill chips (`All`, `Recent`, `Running`, `Docker`, `Host`, `Custom`, `Show system ports (N)`), `Comfy`/`Compact` density toggle, and shortcut to `Services view`.
+- **6 Switchable Layouts** (`d` **Compact Dock** default, `a` **App Store**, `b` **Dashboard**, `c` **Split Master-Detail**, `e` **Terminal**, `f` **Glass Bento**): Configured in `CustomizeDrawer` with SVG layout previews; optional `AppDetail` inline pane in Split (`c`).
+- **Pinned & Category Sections**: Collapsible Favorites / pinned section with drag-and-drop card reordering (`reorderApps`), `WebProbe`-aware `Open` vs `Copy` actions, and clean grouped display names with `+N` multi-port badges.
 
 ### Services Workspace (`ServicesToolbar`, `TableView`, `GridView`, `ListView`, `BoardView`, `BulkActionBar`)
-- **ServicesToolbar**: Segmented view switcher (`Table`, `Grid`, `List`, `Board`), dropdown filters (`Source`, `Status`, `Category`, `Tag`), `Sort`, `Group`, `Views` (default presets + custom saved views), `Show Hidden` chip, Density toggle, and `Customize` columns button.
-- **TableView**: Sticky header grid with multi-select checkboxes, drag-reorder handle, 1-click launch name, port, source + TLS badge, category pill, bind address, status pill, live `TableMetricsCells` (via `useTelemetry()`), and row actions (`Open ↗`, `Pin`, `Start/Stop` with inline Safe Mode unlock, `Logs`, `Adopt`, `Details`).
+- **ServicesToolbar**: Segmented view switcher (`Table`, `Grid`, `List`, `Board`), dropdown filters (`Source`, `Status`, `Category`, `Tag` — collapsing cleanly into a `Filters` bottom sheet on `<700px`), `Sort`, `Group`, `Views`, `Show system ports (N)`, `Show Hidden`, Density toggle, and `Customize` columns button.
+- **TableView / Mobile Cards**: Sticky header grid with multi-select checkboxes, drag-reorder handle, 1-click launch name, port, source + TLS badge, category pill, bind address, status pill, live `TableMetricsCells` (via `useTelemetry()`), and row actions; switches automatically to stacked `.svc-card` cards under `700px`.
 - **GridView / ListView / BoardView**: Uniform grouped card/row/kanban views; `BoardView` supports drag-and-drop category columns and inline `+ Category`.
 
-### 5-Tab Slide-Over Inspector Drawer (`AppDetailDrawer`)
-- **Dimensions**: `620px` right-anchored slide-over (`--drawer-width: 620px`), `100vw` at `<= 720px`.
-- **Persistent Header**: App icon with refresh-favicon action, source badge, status pill, `Open ↗`, `Pin/Unpin`, `Start`/`Stop`/`Restart`/`Update` controls (with inline `Unlock Safe Mode (5m) & Proceed` banner when Safe Mode is active), and `Close inspector`.
+### 5-Tab Service Inspector (`AppDetailDrawer` — Drawer / Page / Pane)
+- **Responsive Presentation**: `480px` right-anchored slide-over on desktop (`>=1024px`), `60vw` drawer on tablet (`700–1023px`), full routed `/app/<id>` page with sticky `‹ Back` header on phone (`<700px`), and embedded `'pane'` mode inside Split (`c`).
+- **Persistent Header**: App icon with refresh-favicon action, source badge, status pill, 5-cell stat strip (`Status`, `Port`, `CPU`, `Memory`, `Uptime`), `Open ↗`, `Copy link`, `Share` (when supported), `Pin/Unpin`, `Start`/`Stop`/`Restart`/`Update` controls (with inline 1-click `Unlock Safe Mode (5m) & Run`), and `Close inspector`.
 - **5 Tabs**:
   1. **Overview** (`OverviewTab`): Live CPU/RAM stat cards with observed-sample SVG sparklines (no fabricated history), Host/Container metadata, Compose stack controls, container image update check/apply, masked environment variables (with `ConfirmDialog` reveal), and host process `Adopt` action.
   2. **Logs & Terminal** (`LogsTerminalTab`): Streaming log tail with substring/regex (`.*`) filter, `ALL`/`INFO`/`WARN`/`ERROR` severity tabs, `Follow` switch, `Wrap`, `Copy All`, `Download`, `Clear`, auto-scroll resume pill, and `Container Exec Console` for Docker.
