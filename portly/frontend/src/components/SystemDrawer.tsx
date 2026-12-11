@@ -1,14 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Icon } from './Icon';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { DockerSystemDf, SystemStats } from '../types';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { useToast } from './Toast';
+import type { DockerSystemDf, SystemStats } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Icon } from './Icon';
+import { useToast } from './Toast';
 
 interface SystemDrawerProps {
   onClose: () => void;
   defaultSection?: string;
+  readOnly?: boolean;
 }
 
 const SECTION_IDS: Record<string, string> = {
@@ -20,7 +21,11 @@ const SECTION_IDS: Record<string, string> = {
   listening: 'sys-overview',
 };
 
-export const SystemDrawer: React.FC<SystemDrawerProps> = ({ onClose, defaultSection }) => {
+export const SystemDrawer: React.FC<SystemDrawerProps> = ({
+  onClose,
+  defaultSection,
+  readOnly = false,
+}) => {
   const { success, error } = useToast();
   const containerRef = useFocusTrap<HTMLDivElement>(true, onClose);
   const [stats, setStats] = useState<SystemStats | null>(null);
@@ -29,11 +34,9 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({ onClose, defaultSect
   const [loading, setLoading] = useState(true);
   const [showPruneConfirm, setShowPruneConfirm] = useState(false);
 
-  const fetchingRef = React.useRef(false);
-  const didScrollRef = React.useRef(false);
+  const fetchingRef = useRef(false);
+  const didScrollRef = useRef(false);
 
-  // StatsStrip tiles pass a section key; jump to the matching panel once stats
-  // have rendered so the drilldown lands on something real.
   useEffect(() => {
     if (!defaultSection || didScrollRef.current || !stats) return;
     const id = SECTION_IDS[defaultSection];
@@ -46,7 +49,9 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({ onClose, defaultSect
     try {
       const data = await api.getSystemStats();
       setStats(data);
-    } catch {} finally {
+    } catch {
+      // Ignore transient errors
+    } finally {
       setLoading(false);
     }
   }, []);
@@ -55,11 +60,12 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({ onClose, defaultSect
     try {
       const df = await api.getDockerSystemDf();
       setDockerDf(df);
-    } catch {}
+    } catch {
+      // Ignore if docker unavailable
+    }
   }, []);
 
   const loadAll = useCallback(async () => {
-    // Skip ticks while a fetch is in flight: docker df can be seconds-slow.
     if (fetchingRef.current) return;
     fetchingRef.current = true;
     try {
@@ -71,21 +77,20 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({ onClose, defaultSect
 
   useEffect(() => {
     void loadAll();
-    const interval = setInterval(() => { void loadAll(); }, 4000);
+    const interval = setInterval(() => {
+      void loadAll();
+    }, 4000);
     return () => clearInterval(interval);
   }, [loadAll]);
 
-  const handlePrune = () => {
-    setShowPruneConfirm(true);
-  };
-
   const confirmPrune = async () => {
+    if (readOnly) return;
     setShowPruneConfirm(false);
     setPruning(true);
     try {
       const res = await api.pruneDockerSystem();
       success(`Docker system pruned! Reclaimed ${res.space_reclaimed_mb} MB.`);
-      loadDockerStats();
+      void loadDockerStats();
     } catch (e: any) {
       error(`Prune failed: ${e.message}`);
     } finally {
@@ -94,195 +99,250 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({ onClose, defaultSect
   };
 
   return (
-    <div className="drawer-backdrop" onClick={onClose} style={{ zIndex: 1250 }}>
+    <div className="drawer-backdrop" onClick={onClose}>
       <div
         ref={containerRef}
         className="drawer-panel"
         role="dialog"
         aria-modal="true"
         aria-labelledby="system-drawer-title"
-        style={{
-          width: '540px',
-          background: 'var(--surface-1)',
-          borderLeft: '1px solid rgba(255,255,255,0.08)',
-          padding: '24px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '20px',
-          boxSizing: 'border-box',
-          overflowY: 'auto',
-        }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.07)', paddingBottom: '14px' }}>
-          <div>
-            <h2 id="system-drawer-title" style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: 'var(--text)' }}>System Telemetry & Hardware</h2>
-            <div style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '2px' }}>
+        <div className="drawer-header">
+          <div className="drawer-header-main">
+            <h2 id="system-drawer-title" className="drawer-title">
+              System Telemetry &amp; Hardware
+            </h2>
+            <div className="drawer-subtitle">
               {stats?.hostname || 'Localhost'} · {stats?.platform || 'Host'}
             </div>
           </div>
-          <button type="button" className="c077" onClick={onClose} aria-label="Close"><Icon name="x" size={13} /></button>
+          <button
+            type="button"
+            className="btn-icon btn-sm"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            <Icon name="x" size={14} />
+          </button>
         </div>
 
-        {/* Privilege caveat: no backend capability flag exists yet, so explain it inline. */}
-        <div role="note" style={{ padding: '10px 14px', borderRadius: '10px', background: 'rgba(251, 191, 119, 0.08)', border: '1px solid rgba(251, 191, 119, 0.22)', color: 'var(--warning)', fontSize: '12px', lineHeight: 1.5 }}>
-          <strong>Limited host visibility (not running as root)</strong>
-          <div style={{ color: 'var(--muted)', marginTop: '4px' }}>
-            Without elevated privileges, Portly may not see all host processes, privileged ports (&lt;1024), or container details. Metrics may be unavailable or stale.
-          </div>
-        </div>
-
-        {loading && !stats ? (
-          <div style={{ color: 'var(--muted)', textAlign: 'center', paddingTop: '40px' }}>Loading system telemetry…</div>
-        ) : stats ? (
-          <>
-            {stats.untrusted_proxy_detected && (
-              <div role="note" style={{ padding: '10px 14px', borderRadius: '10px', background: 'rgba(251, 191, 119, 0.08)', border: '1px solid rgba(251, 191, 119, 0.22)', color: 'var(--warning)', fontSize: '12px', lineHeight: 1.5 }}>
-                <strong>Behind a proxy?</strong>
-                <div style={{ color: 'var(--muted)', marginTop: '4px' }}>
-                  Proxy headers were seen but <code>PORTLY_TRUSTED_PROXIES</code> is not set. Client IPs (login lockout) and Secure cookies are unreliable. Set it to your proxy address.
-                </div>
-              </div>
-            )}
-
-            {/* Overview Box */}
-            <div id="sys-overview" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-              <div style={{ padding: '14px', background: 'var(--surface-2)', borderRadius: '10px' }}>
-                <div style={{ fontSize: '12px', color: 'var(--muted)' }}>Host Uptime</div>
-                <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text)', marginTop: '4px' }}>{stats.uptime}</div>
-              </div>
-              <div style={{ padding: '14px', background: 'var(--surface-2)', borderRadius: '10px' }}>
-                <div style={{ fontSize: '12px', color: 'var(--muted)' }}>Total Cores</div>
-                <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text)', marginTop: '4px' }}>
-                  {stats.cpu_per_core?.length || 1} Cores
-                </div>
+        <div className="drawer-body">
+          <div role="note" className="inspector-banner is-warning">
+            <div>
+              <strong>Limited host visibility (not running as root)</strong>
+              <div className="drawer-subtitle" style={{ marginTop: 'var(--space-1)' }}>
+                Without elevated privileges, Portly may not see all host processes, privileged ports (&lt;1024), or container details. Metrics may be unavailable or stale.
               </div>
             </div>
+          </div>
 
-            {/* Per Core CPU Bars */}
-            <div id="sys-cpu" style={{ background: 'var(--surface-2)', borderRadius: '12px', padding: '16px' }}>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginBottom: '12px' }}>CPU Load Per Core</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: '8px' }}>
-                {stats.cpu_per_core?.map((pct, idx) => (
-                  <div key={idx} style={{ background: 'var(--surface-1)', padding: '8px', borderRadius: '6px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--muted)', marginBottom: '4px' }}>
-                      <span>Core {idx}</span>
-                      <span style={{ color: 'var(--text)' }}>{pct}%</span>
-                    </div>
-                    <div style={{ height: '4px', background: 'rgba(255,255,255,0.08)', borderRadius: '2px', overflow: 'hidden' }}>
-                      <div style={{ width: `${Math.min(100, Math.max(2, pct))}%`, height: '100%', background: 'var(--accent)' }} />
+          {loading && !stats ? (
+            <div className="empty-state">
+              <div className="empty-state-desc">Loading system telemetry…</div>
+            </div>
+          ) : stats ? (
+            <>
+              {stats.untrusted_proxy_detected && (
+                <div role="note" className="inspector-banner is-warning">
+                  <div>
+                    <strong>Behind a proxy?</strong>
+                    <div className="drawer-subtitle" style={{ marginTop: 'var(--space-1)' }}>
+                      Proxy headers were seen but <code>PORTLY_TRUSTED_PROXIES</code> is not set. Client IPs (login lockout) and Secure cookies are unreliable. Set it to your proxy address.
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Memory & Swap */}
-            <div id="sys-memory" style={{ background: 'var(--surface-2)', borderRadius: '12px', padding: '16px' }}>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginBottom: '12px' }}>Memory & Swap Allocation</div>
-              <div style={{ marginBottom: '12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
-                  <span style={{ color: 'var(--text)' }}>Physical RAM: {stats.memory?.used_gb} GB of {stats.memory?.total_gb} GB</span>
-                  <span style={{ color: 'var(--success)' }}>{stats.memory?.percent}%</span>
-                </div>
-                <div style={{ height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '3px', overflow: 'hidden' }}>
-                  <div style={{ width: `${stats.memory?.percent || 0}%`, height: '100%', background: 'var(--success)' }} />
-                </div>
-              </div>
-
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
-                  <span style={{ color: 'var(--text)' }}>Swap Space: {stats.swap?.used_gb} GB of {stats.swap?.total_gb} GB</span>
-                  <span style={{ color: 'var(--warning)' }}>{stats.swap?.percent}%</span>
-                </div>
-                <div style={{ height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '3px', overflow: 'hidden' }}>
-                  <div style={{ width: `${stats.swap?.percent || 0}%`, height: '100%', background: 'var(--warning)' }} />
-                </div>
-              </div>
-            </div>
-
-            {/* Disks */}
-            <div id="sys-disk" style={{ background: 'var(--surface-2)', borderRadius: '12px', padding: '16px' }}>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginBottom: '12px' }}>Disk Storage & Mounts</div>
-              {stats.host_visible === false && (
-                <div role="note" style={{ fontSize: '11px', color: 'var(--muted)', marginBottom: '10px' }}>
-                  Container disk shown. Mount <code>/:/hostfs:ro</code> and set <code>PORTLY_HOSTFS=/hostfs</code> for host numbers.
                 </div>
               )}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {stats.disks?.map((d, i) => (
-                  <div key={i} style={{ background: 'var(--surface-1)', padding: '10px', borderRadius: '8px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '6px' }}>
-                      <span style={{ fontWeight: 600, color: 'var(--text)' }}>{d.mountpoint} ({d.device})</span>
-                      <span style={{ color: 'var(--muted)' }}>{d.used_gb} GB / {d.total_gb} GB ({d.percent}%)</span>
+
+              <div id="sys-overview" className="system-drawer-grid">
+                <div className="system-metric-card">
+                  <div className="inspector-stat-meta">Host Uptime</div>
+                  <div className="inspector-stat-value">{stats.uptime}</div>
+                </div>
+                <div className="system-metric-card">
+                  <div className="inspector-stat-meta">Total Cores</div>
+                  <div className="inspector-stat-value">
+                    {stats.cpu_per_core?.length || 1} Cores
+                  </div>
+                </div>
+              </div>
+
+              <div id="sys-cpu" className="inspector-section">
+                <div className="inspector-section-title">CPU Load Per Core</div>
+                <div className="system-drawer-grid">
+                  {stats.cpu_per_core?.map((pct, idx) => (
+                    <div key={idx} className="system-metric-card">
+                      <div
+                        className="drawer-subtitle"
+                        style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-1)' }}
+                      >
+                        <span>Core {idx}</span>
+                        <span className="mono-num" style={{ color: 'var(--text)' }}>
+                          {pct}%
+                        </span>
+                      </div>
+                      <div className="system-bar-track">
+                        <div
+                          className={`system-bar-fill${pct >= 90 ? ' is-danger' : pct >= 75 ? ' is-warn' : ''}`}
+                          style={{ width: `${Math.min(100, Math.max(2, pct))}%` }}
+                        />
+                      </div>
                     </div>
-                    <div style={{ height: '6px', background: 'rgba(255,255,255,0.08)', borderRadius: '3px', overflow: 'hidden' }}>
-                      <div style={{ width: `${d.percent}%`, height: '100%', background: d.percent > 90 ? 'var(--danger)' : 'var(--accent)' }} />
+                  ))}
+                </div>
+              </div>
+
+              <div id="sys-memory" className="inspector-section">
+                <div className="inspector-section-title">Memory &amp; Swap Allocation</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
+                  <div>
+                    <div
+                      className="drawer-subtitle"
+                      style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-1)' }}
+                    >
+                      <span style={{ color: 'var(--text)' }}>
+                        Physical RAM: {stats.memory?.used_gb} GB of {stats.memory?.total_gb} GB
+                      </span>
+                      <span className="mono-num" style={{ color: 'var(--success)' }}>
+                        {stats.memory?.percent}%
+                      </span>
+                    </div>
+                    <div className="system-bar-track">
+                      <div
+                        className={`system-bar-fill${(stats.memory?.percent || 0) >= 90 ? ' is-danger' : (stats.memory?.percent || 0) >= 75 ? ' is-warn' : ''}`}
+                        style={{ width: `${stats.memory?.percent || 0}%` }}
+                      />
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
 
-            {/* Docker Storage & System Hygiene */}
-            {dockerDf?.available && (
-              <div id="sys-containers" style={{ background: 'var(--surface-2)', borderRadius: '12px', padding: '16px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
-                  <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span>Docker Storage & Hygiene</span>
-                    <span style={{ fontSize: '11px', background: 'rgba(94, 234, 212, 0.15)', color: 'var(--success)', padding: '2px 8px', borderRadius: '6px' }}>
-                      Engine
+                  <div>
+                    <div
+                      className="drawer-subtitle"
+                      style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-1)' }}
+                    >
+                      <span style={{ color: 'var(--text)' }}>
+                        Swap Space: {stats.swap?.used_gb} GB of {stats.swap?.total_gb} GB
+                      </span>
+                      <span className="mono-num" style={{ color: 'var(--warning)' }}>
+                        {stats.swap?.percent}%
+                      </span>
+                    </div>
+                    <div className="system-bar-track">
+                      <div
+                        className="system-bar-fill is-warn"
+                        style={{ width: `${stats.swap?.percent || 0}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="sys-disk" className="inspector-section">
+                <div className="inspector-section-title">Disk Storage &amp; Mounts</div>
+                {stats.host_visible === false && (
+                  <div role="note" className="drawer-subtitle" style={{ marginBottom: 'var(--space-2)' }}>
+                    Container disk shown. Mount <code>/:/hostfs:ro</code> and set{' '}
+                    <code>PORTLY_HOSTFS=/hostfs</code> for host numbers.
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                  {stats.disks?.map((d, i) => (
+                    <div key={i} className="system-metric-card">
+                      <div
+                        className="drawer-subtitle"
+                        style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-1)' }}
+                      >
+                        <span style={{ fontWeight: 600, color: 'var(--text)' }}>
+                          {d.mountpoint} ({d.device})
+                        </span>
+                        <span className="mono-num">
+                          {d.used_gb} GB / {d.total_gb} GB ({d.percent}%)
+                        </span>
+                      </div>
+                      <div className="system-bar-track">
+                        <div
+                          className={`system-bar-fill${d.percent > 90 ? ' is-danger' : d.percent > 75 ? ' is-warn' : ''}`}
+                          style={{ width: `${d.percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {dockerDf?.available && (
+                <div id="sys-containers" className="inspector-section">
+                  <div className="inspector-section-header">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                      <span className="inspector-section-title">Docker Storage &amp; Hygiene</span>
+                      <span className="badge badge-success">Engine</span>
+                    </div>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        className="btn-danger btn-xs"
+                        disabled={pruning}
+                        onClick={() => setShowPruneConfirm(true)}
+                      >
+                        <Icon name="trash" size={12} />
+                        <span>{pruning ? 'Pruning…' : 'Prune Unused Space'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="system-drawer-grid" style={{ marginBottom: 'var(--space-2)' }}>
+                    <div className="system-metric-card">
+                      <div className="inspector-stat-meta">Docker Images</div>
+                      <div className="inspector-stat-value">{dockerDf.images_count}</div>
+                    </div>
+                    <div className="system-metric-card">
+                      <div className="inspector-stat-meta">Volumes</div>
+                      <div className="inspector-stat-value">{dockerDf.volumes_count}</div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="system-metric-card drawer-subtitle"
+                    style={{ display: 'flex', justifyContent: 'space-between' }}
+                  >
+                    <span>
+                      Total Docker Disk:{' '}
+                      <strong style={{ color: 'var(--text)' }}>
+                        {dockerDf.total_size_mb > 1024
+                          ? `${(dockerDf.total_size_mb / 1024).toFixed(1)} GB`
+                          : `${dockerDf.total_size_mb} MB`}
+                      </strong>
+                    </span>
+                    <span>
+                      Reclaimable:{' '}
+                      <strong style={{ color: 'var(--success)' }}>
+                        {dockerDf.total_reclaimable_mb > 1024
+                          ? `${(dockerDf.total_reclaimable_mb / 1024).toFixed(1)} GB`
+                          : `${dockerDf.total_reclaimable_mb} MB`}
+                      </strong>
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="c078"
-                    style={{ height: '26px', fontSize: '11px', color: 'var(--danger)', borderColor: 'rgba(255,138,138,0.3)', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                    disabled={pruning}
-                    onClick={handlePrune}
-                  >
-                    <Icon name="trash" size={12} />
-                    <span>{pruning ? 'Pruning…' : 'Prune Unused Space'}</span>
-                  </button>
                 </div>
+              )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '12px' }}>
-                  <div style={{ background: 'var(--surface-1)', padding: '10px', borderRadius: '8px' }}>
-                    <div style={{ fontSize: '11px', color: 'var(--muted)' }}>Docker Images</div>
-                    <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text)', marginTop: '4px' }}>
-                      {dockerDf.images_count}
-                    </div>
-                  </div>
-                  <div style={{ background: 'var(--surface-1)', padding: '10px', borderRadius: '8px' }}>
-                    <div style={{ fontSize: '11px', color: 'var(--muted)' }}>Volumes</div>
-                    <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text)', marginTop: '4px' }}>
-                      {dockerDf.volumes_count}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--muted)', background: 'var(--surface-1)', padding: '10px', borderRadius: '8px' }}>
-                  <span>Total Docker Disk: <strong style={{ color: 'var(--text)' }}>{dockerDf.total_size_mb > 1024 ? `${(dockerDf.total_size_mb / 1024).toFixed(1)} GB` : `${dockerDf.total_size_mb} MB`}</strong></span>
-                  <span>Reclaimable: <strong style={{ color: 'var(--success)' }}>{dockerDf.total_reclaimable_mb > 1024 ? `${(dockerDf.total_reclaimable_mb / 1024).toFixed(1)} GB` : `${dockerDf.total_reclaimable_mb} MB`}</strong></span>
+              <div id="sys-network" className="inspector-section">
+                <div className="inspector-section-title">Network Interfaces</div>
+                <div className="inspector-kv-list">
+                  {stats.interfaces
+                    ?.filter((iface) => iface.ip)
+                    .map((iface, i) => (
+                      <div key={i} className="inspector-kv-row">
+                        <span className="inspector-kv-key">{iface.name}</span>
+                        <span className="inspector-kv-val mono-num" style={{ color: 'var(--accent)' }}>
+                          {iface.ip}
+                        </span>
+                      </div>
+                    ))}
                 </div>
               </div>
-            )}
-
-            {/* Network Interfaces */}
-            <div id="sys-network" style={{ background: 'var(--surface-2)', borderRadius: '12px', padding: '16px' }}>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginBottom: '12px' }}>Network Interfaces</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                {stats.interfaces?.filter(iface => iface.ip).map((iface, i) => (
-                  <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 10px', background: 'var(--surface-1)', borderRadius: '6px', fontSize: '12px' }}>
-                    <span style={{ color: 'var(--text)', fontWeight: 600 }}>{iface.name}</span>
-                    <span style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--accent)' }}>{iface.ip}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </>
-        ) : null}
+            </>
+          ) : null}
+        </div>
 
         <ConfirmDialog
           isOpen={showPruneConfirm}

@@ -1,98 +1,123 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import { EmptyState } from './EmptyState';
+import { Icon } from './Icon';
 
-export const HistoryView: React.FC = () => {
-  const [events, setEvents] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+interface HistoryViewProps {
+  events?: any[];
+  onRefreshEvents?: () => void;
+}
+
+function getBadgeClass(type: string): string {
+  if (type.includes('start') || type.includes('open')) return 'badge badge-success';
+  if (type.includes('stop') || type.includes('close') || type.includes('conflict')) return 'badge badge-danger';
+  if (type.includes('change') || type.includes('rollback')) return 'badge badge-accent';
+  return 'badge badge-warning';
+}
+
+function getBadgeVar(type: string): string {
+  if (type.includes('start') || type.includes('open')) return 'var(--success)';
+  if (type.includes('stop') || type.includes('close') || type.includes('conflict')) return 'var(--danger)';
+  if (type.includes('change') || type.includes('rollback')) return 'var(--accent)';
+  return 'var(--warning)';
+}
+
+export const HistoryView: React.FC<HistoryViewProps> = ({
+  events: propEvents,
+  onRefreshEvents,
+}) => {
+  const [localEvents, setLocalEvents] = useState<any[]>([]);
+  const [loading, setLoading] = useState(propEvents === undefined);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadEvents = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      if (onRefreshEvents) {
+        onRefreshEvents();
+      } else {
+        const data = await api.getEvents();
+        setLocalEvents(data);
+      }
+    } catch {
+      // Ignore fetch errors
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [onRefreshEvents]);
 
   useEffect(() => {
-    loadEvents();
-  }, []);
-
-  const loadEvents = async () => {
-    try {
-      const data = await api.getEvents();
-      setEvents(data);
-    } catch {} finally {
+    if (propEvents === undefined) {
+      void loadEvents();
+    } else {
       setLoading(false);
     }
-  };
+  }, [propEvents, loadEvents]);
 
-  const getBadgeColor = (type: string) => {
-    if (type.includes('start') || type.includes('open')) return 'var(--success)';
-    if (type.includes('stop') || type.includes('close')) return 'var(--danger)';
-    if (type.includes('conflict')) return 'var(--danger)';
-    if (type.includes('change') || type.includes('rollback')) return 'var(--accent)';
-    return 'var(--warning)';
-  };
+  const events = propEvents ?? localEvents;
 
   return (
-    <div style={{ background: 'var(--surface-1)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: '14px', padding: '24px', width: '100%', boxSizing: 'border-box' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: 'var(--text)' }}>Change Log & System Events</h2>
-          <div style={{ fontSize: '13px', color: 'var(--muted)', marginTop: '4px' }}>
-            Historical record of newly opened ports, closed sockets, container state changes, and management actions.
+    <div className="activity-view">
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="drawer-title">Change Log &amp; System Events</h2>
+            <p className="drawer-subtitle">
+              Live record of newly opened ports, closed sockets, container state changes, and management actions.
+            </p>
           </div>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={loadEvents}
+            disabled={refreshing}
+          >
+            <Icon name="refresh" size={13} />
+            {refreshing ? 'Refreshing…' : 'Refresh Log'}
+          </button>
         </div>
-        <button type="button" className="c078" onClick={loadEvents}>
-          Refresh Log
-        </button>
+
+        <div className="panel-body">
+          {loading ? (
+            <div className="empty-state">
+              <div className="empty-state-desc">Loading event log…</div>
+            </div>
+          ) : events.length === 0 ? (
+            <EmptyState
+              variant="empty"
+              title="No system events recorded yet"
+              message="Events trigger automatically as ports open, close, or containers change status."
+            />
+          ) : (
+            <div className="activity-feed">
+              {events.map((evt: any) => {
+                const dateStr = new Intl.DateTimeFormat(undefined, {
+                  dateStyle: 'short',
+                  timeStyle: 'medium',
+                }).format(new Date(evt.ts * 1000));
+                const badgeVar = getBadgeVar(evt.type || '');
+
+                return (
+                  <div key={evt.id} className="activity-item">
+                    <span
+                      className={`${getBadgeClass(evt.type || '')} badge-mono`}
+                      style={{
+                        background: `color-mix(in srgb, ${badgeVar} 14%, transparent)`,
+                        borderColor: `color-mix(in srgb, ${badgeVar} 30%, transparent)`,
+                      }}
+                    >
+                      {(evt.type || 'event').replace(/_/g, ' ')}
+                    </span>
+                    <span className="activity-item-msg">{evt.message}</span>
+                    <span className="activity-item-time mono-num">{dateStr}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
-
-      {loading ? (
-        <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)' }}>Loading event log…</div>
-      ) : events.length === 0 ? (
-        <div style={{ padding: '40px', textAlign: 'center', color: 'var(--muted)', fontSize: '14px' }}>
-          No system events recorded yet. Events trigger as ports open, close, or containers change status.
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          {events.map((evt) => {
-            const dateStr = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' }).format(new Date(evt.ts * 1000));
-            const badgeColor = getBadgeColor(evt.type);
-
-            return (
-              <div
-                key={evt.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '12px 16px',
-                  background: 'var(--surface-2)',
-                  borderRadius: '10px',
-                  border: '1px solid rgba(255,255,255,0.05)',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                  <span
-                    style={{
-                      fontFamily: 'JetBrains Mono, monospace',
-                      fontSize: '11px',
-                      padding: '2px 8px',
-                      borderRadius: '6px',
-                      background: `${badgeColor}15`,
-                      color: badgeColor,
-                      border: `1px solid ${badgeColor}30`,
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    {evt.type.replace('_', ' ')}
-                  </span>
-                  <span style={{ fontSize: '14px', color: 'var(--text)', fontWeight: 500 }}>
-                    {evt.message}
-                  </span>
-                </div>
-
-                <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '12px', color: 'var(--muted)' }}>
-                  {dateStr}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 };

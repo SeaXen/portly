@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { AppItem } from '../types';
+import type { AppItem } from '../types';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { Icon } from './Icon';
 
 interface CommandPaletteProps {
   isOpen: boolean;
@@ -12,18 +13,24 @@ interface CommandPaletteProps {
   onOpenAddApp: () => void;
   onToggleSafeMode: () => void;
   safeMode: boolean;
+  readOnly?: boolean;
 }
 
 type PaletteAction = {
   id: string;
   title: string;
   category: string;
+  adminOnly?: boolean;
   run: () => void;
 };
 
 type PaletteItem =
   | { type: 'action'; data: PaletteAction }
   | { type: 'app'; data: AppItem };
+
+function isLaunchableHttpUrl(url?: string | null): url is string {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+}
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   isOpen,
@@ -35,11 +42,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenAddApp,
   onToggleSafeMode,
   safeMode,
+  readOnly = false,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [confirmDisableSafeMode, setConfirmDisableSafeMode] = useState(false);
-  const paletteRef = useFocusTrap<HTMLDivElement>(isOpen, onClose);
+
+  const handleClose = () => {
+    if (confirmDisableSafeMode) {
+      setConfirmDisableSafeMode(false);
+      return;
+    }
+    onClose();
+  };
+
+  const paletteRef = useFocusTrap<HTMLDivElement>(isOpen, handleClose);
 
   useEffect(() => {
     if (!isOpen) {
@@ -49,27 +66,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
   }, [isOpen]);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        if (isOpen) onClose();
-        else setQuery('');
-      } else if (e.key === 'Escape' && isOpen) {
-        if (confirmDisableSafeMode) {
-          setConfirmDisableSafeMode(false);
-        } else {
-          onClose();
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, confirmDisableSafeMode]);
-
   if (!isOpen) return null;
 
   const handleSafeModeAction = () => {
+    if (readOnly) return;
     if (safeMode) {
       setConfirmDisableSafeMode(true);
     } else {
@@ -79,28 +79,100 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   };
 
   const actions: PaletteAction[] = [
-    { id: 'act_scan', title: 'Trigger Immediate Port Scan', category: 'Action', run: () => { onTriggerScan(); onClose(); } },
-    { id: 'act_add', title: 'Add Custom App / Container', category: 'Action', run: () => { onOpenAddApp(); onClose(); } },
-    { id: 'act_safe', title: safeMode ? 'Disable Safe Mode (Unlock mutations)' : 'Enable Safe Mode (Lock mutations)', category: 'Security', run: handleSafeModeAction },
-    { id: 'act_tbl', title: 'Switch to Table View', category: 'View', run: () => { onSwitchView('table'); onClose(); } },
-    { id: 'act_grd', title: 'Switch to Grid View', category: 'View', run: () => { onSwitchView('grid'); onClose(); } },
-    { id: 'act_brd', title: 'Switch to Board View', category: 'View', run: () => { onSwitchView('board'); onClose(); } },
-    { id: 'act_lst', title: 'Switch to List View', category: 'View', run: () => { onSwitchView('list'); onClose(); } },
+    {
+      id: 'act_scan',
+      title: 'Trigger Immediate Port Scan',
+      category: 'Action',
+      adminOnly: true,
+      run: () => {
+        onTriggerScan();
+        onClose();
+      },
+    },
+    {
+      id: 'act_add',
+      title: 'Add Custom App / Container',
+      category: 'Action',
+      adminOnly: true,
+      run: () => {
+        onOpenAddApp();
+        onClose();
+      },
+    },
+    {
+      id: 'act_safe',
+      title: safeMode ? 'Disable Safe Mode (Unlock mutations)' : 'Enable Safe Mode (Lock mutations)',
+      category: 'Security',
+      adminOnly: true,
+      run: handleSafeModeAction,
+    },
+    {
+      id: 'act_tbl',
+      title: 'Switch to Table View',
+      category: 'View',
+      run: () => {
+        onSwitchView('table');
+        onClose();
+      },
+    },
+    {
+      id: 'act_grd',
+      title: 'Switch to Grid View',
+      category: 'View',
+      run: () => {
+        onSwitchView('grid');
+        onClose();
+      },
+    },
+    {
+      id: 'act_brd',
+      title: 'Switch to Board View',
+      category: 'View',
+      run: () => {
+        onSwitchView('board');
+        onClose();
+      },
+    },
+    {
+      id: 'act_lst',
+      title: 'Switch to List View',
+      category: 'View',
+      run: () => {
+        onSwitchView('list');
+        onClose();
+      },
+    },
   ];
 
-  const filteredApps = apps.filter(
-    (a) =>
-      a.name.toLowerCase().includes(query.toLowerCase()) ||
-      String(a.port).includes(query) ||
-      a.source.toLowerCase().includes(query.toLowerCase())
-  ).slice(0, 8);
+  const visibleActions = readOnly ? actions.filter((a) => !a.adminOnly) : actions;
+  const normalizedQuery = query.toLowerCase();
 
-  const filteredActions = actions.filter((act) => act.title.toLowerCase().includes(query.toLowerCase()));
+  const filteredApps = apps
+    .filter(
+      (a) =>
+        a.name.toLowerCase().includes(normalizedQuery) ||
+        String(a.port).includes(normalizedQuery) ||
+        a.source.toLowerCase().includes(normalizedQuery),
+    )
+    .slice(0, 8);
+
+  const filteredActions = visibleActions.filter((act) =>
+    act.title.toLowerCase().includes(normalizedQuery),
+  );
 
   const allItems: PaletteItem[] = [
     ...filteredActions.map((act) => ({ type: 'action' as const, data: act })),
     ...filteredApps.map((a) => ({ type: 'app' as const, data: a })),
   ];
+
+  const activateApp = (app: AppItem) => {
+    if (isLaunchableHttpUrl(app.open_url)) {
+      window.open(app.open_url, '_blank', 'noopener,noreferrer');
+    } else {
+      onSelectApp(app);
+    }
+    onClose();
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (confirmDisableSafeMode) {
@@ -121,19 +193,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const current = allItems[selectedIndex];
-      if (current) {
-        if (current.type === 'action') {
-          current.data.run();
-        } else {
-          onSelectApp(current.data);
-          onClose();
-        }
+      if (!current) return;
+      if (current.type === 'action') {
+        current.data.run();
+      } else {
+        activateApp(current.data);
       }
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 1300, alignItems: 'flex-start', paddingTop: '12vh' }}>
+    <div className="command-palette-backdrop" onClick={onClose}>
       <div
         ref={paletteRef}
         className="command-palette"
@@ -147,14 +217,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             role="alertdialog"
             aria-modal="true"
             aria-label="Unlock Safe Mode?"
-            style={{ padding: '28px 24px', textAlign: 'center' }}
+            className="modal-body"
+            style={{ textAlign: 'center', padding: 'var(--space-6)' }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
-                // Stop App's global Escape and the palette's own handler: cancel this step only.
                 e.stopPropagation();
                 setConfirmDisableSafeMode(false);
               } else if (e.key === 'Enter' && (e.target as HTMLElement).tagName !== 'BUTTON') {
-                // Buttons keep their native Enter activation (Cancel cancels, Confirm confirms).
                 e.preventDefault();
                 onToggleSafeMode();
                 setConfirmDisableSafeMode(false);
@@ -162,23 +231,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               }
             }}
           >
-            <div style={{ marginBottom: '12px', display: 'flex', justifyContent: 'center' }}>
-              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--warning)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                <line x1="12" y1="9" x2="12" y2="13"></line>
-                <line x1="12" y1="17" x2="12.01" y2="17"></line>
-              </svg>
+            <div style={{ marginBottom: 'var(--space-3)', display: 'flex', justifyContent: 'center' }}>
+              <Icon name="warning" size={32} color="var(--warning)" />
             </div>
-            <div style={{ fontWeight: 600, fontSize: '16px', color: 'var(--text)', marginBottom: '8px' }}>
+            <div className="confirm-title" style={{ marginBottom: 'var(--space-2)' }}>
               Unlock Safe Mode?
             </div>
-            <div style={{ fontSize: '13px', color: 'var(--muted)', marginBottom: '24px', lineHeight: 1.5, maxWidth: '420px', margin: '0 auto 24px' }}>
+            <div className="confirm-message" style={{ margin: '0 auto var(--space-5)', maxWidth: 420 }}>
               Disabling Safe Mode allows mutating system actions including stopping, starting, restarting, killing host processes, and reassigning ports.
             </div>
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
+            <div className="confirm-actions" style={{ justifyContent: 'center' }}>
               <button
                 type="button"
-                className="c078"
+                className="btn-secondary"
                 autoFocus
                 onClick={() => setConfirmDisableSafeMode(false)}
               >
@@ -186,16 +251,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               </button>
               <button
                 type="button"
-                style={{
-                  background: 'var(--danger)',
-                  color: 'var(--on-accent)',
-                  border: 'none',
-                  borderRadius: '8px',
-                  padding: '8px 18px',
-                  fontWeight: 600,
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                }}
+                className="btn-danger"
                 onClick={() => {
                   onToggleSafeMode();
                   setConfirmDisableSafeMode(false);
@@ -209,9 +265,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         ) : (
           <>
             <div className="command-input-wrap">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--muted)' }}>
-                <circle cx="11" cy="11" r="7"></circle>
-                <path d="m20 20-3.5-3.5"></path>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--muted)', flexShrink: 0 }}>
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
               </svg>
               <input
                 type="text"
@@ -219,21 +275,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 aria-label="Type a command, port, or service name"
                 placeholder="Type a command, port, or service name…"
                 value={query}
-                onChange={(e) => { setQuery(e.target.value); setSelectedIndex(0); }}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setSelectedIndex(0);
+                }}
                 onKeyDown={handleKeyDown}
                 autoFocus
                 autoComplete="off"
                 spellCheck={false}
                 className="command-input"
               />
-              <kbd className="c076">ESC</kbd>
+              <kbd className="kbd">ESC</kbd>
             </div>
 
             <div className="command-results">
               {allItems.length === 0 ? (
-                <div style={{ padding: '24px', textAlign: 'center', color: 'var(--muted)', fontSize: '13px' }}>
-                  No matching commands or services found.
-                </div>
+                <div className="command-empty">No matching commands or services found.</div>
               ) : (
                 allItems.map((item, idx) => {
                   const isSelected = idx === selectedIndex;
@@ -242,7 +299,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     return (
                       <div
                         key={act.id}
-                        className={`command-item ${isSelected ? 'active' : ''}`}
+                        className={`command-item${isSelected ? ' active is-active' : ''}`}
                         onClick={act.run}
                         onMouseEnter={() => setSelectedIndex(idx)}
                       >
@@ -250,26 +307,51 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                         <span className="command-badge">{act.category}</span>
                       </div>
                     );
-                  } else {
-                    const a = item.data;
-                    return (
-                      <div
-                        key={a.id}
-                        className={`command-item ${isSelected ? 'active' : ''}`}
-                        onClick={() => { onSelectApp(a); onClose(); }}
-                        onMouseEnter={() => setSelectedIndex(idx)}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <span style={{ fontWeight: 600 }}>{a.name}</span>
-                          <span style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--accent)' }}>{a.port || '—'}</span>
-                          <span style={{ fontSize: '12px', color: 'var(--muted)' }}>{a.source}</span>
-                        </div>
-                        <span className="command-badge" style={{ color: a.status === 'unknown' ? 'var(--muted)' : (a.status === 'up' ? 'var(--success)' : 'var(--danger)') }}>
+                  }
+                  const a = item.data;
+                  const canLaunch = isLaunchableHttpUrl(a.open_url);
+                  const statusTone =
+                    a.status === 'unknown'
+                      ? 'var(--muted)'
+                      : a.status === 'up'
+                        ? 'var(--success)'
+                        : 'var(--danger)';
+
+                  return (
+                    <div
+                      key={a.id}
+                      className={`command-item${isSelected ? ' active is-active' : ''}`}
+                      onClick={() => activateApp(a)}
+                      onMouseEnter={() => setSelectedIndex(idx)}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                        <span style={{ fontWeight: 600 }}>{a.name}</span>
+                        <span className="mono-num" style={{ color: 'var(--accent)' }}>
+                          {a.port || '—'}
+                        </span>
+                        <span className="drawer-subtitle">{a.source}</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                        <span className="command-badge" style={{ color: statusTone }}>
                           {a.status}
                         </span>
+                        {canLaunch && (
+                          <button
+                            type="button"
+                            className="btn-ghost btn-xs"
+                            aria-label={`Inspect ${a.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectApp(a);
+                              onClose();
+                            }}
+                          >
+                            Inspect
+                          </button>
+                        )}
                       </div>
-                    );
-                  }
+                    </div>
+                  );
                 })
               )}
             </div>

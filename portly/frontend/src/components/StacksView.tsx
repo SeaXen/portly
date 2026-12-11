@@ -1,32 +1,39 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { ComposeStack, PreflightResponse } from '../types';
-import { useToast } from './Toast';
+import type { ComposeStack, PreflightResponse } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
+import { EmptyState } from './EmptyState';
 import { Icon } from './Icon';
+import { useToast } from './Toast';
 
 interface StacksViewProps {
   safeMode: boolean;
   readOnly?: boolean;
+  onUnlockAndRun?: (label: string, fn: () => void | Promise<void>) => void;
 }
 
-export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = false }) => {
+function getStackSource(stack: ComposeStack): 'portly' | 'discovered' {
+  return stack.compose_source ?? stack.source ?? 'portly';
+}
+
+export const StacksView: React.FC<StacksViewProps> = ({
+  safeMode,
+  readOnly = false,
+  onUnlockAndRun,
+}) => {
   const { success, error, warning } = useToast();
   const [stacks, setStacks] = useState<ComposeStack[]>([]);
   const [selectedStack, setSelectedStack] = useState<ComposeStack | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Editor state
   const [isEditing, setIsEditing] = useState(false);
   const [stackName, setStackName] = useState('');
   const [stackYaml, setStackYaml] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Preflight state
   const [preflightChecking, setPreflightChecking] = useState(false);
   const [preflightResult, setPreflightResult] = useState<PreflightResponse | null>(null);
 
-  // Execution state
   const [executingAction, setExecutingAction] = useState<string | null>(null);
   const [executionOutput, setExecutionOutput] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -81,10 +88,26 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
     if (readOnly) return;
     setSelectedStack(null);
     setStackName('my-new-stack');
-    setStackYaml(`version: '3.8'\nservices:\n  web:\n    image: nginx:alpine\n    ports:\n      - "8080:80"\n    restart: unless-stopped\n`);
+    setStackYaml(
+      `version: '3.8'\nservices:\n  web:\n    image: nginx:alpine\n    ports:\n      - "8080:80"\n    restart: unless-stopped\n`,
+    );
     setIsEditing(true);
     setPreflightResult(null);
     setExecutionOutput(null);
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setPreflightResult(null);
+    if (selectedStack) {
+      setStackName(selectedStack.name);
+      setStackYaml(selectedStack.compose_yaml);
+    } else if (stacks.length > 0) {
+      handleSelectStack(stacks[0]);
+    } else {
+      setStackName('');
+      setStackYaml('');
+    }
   };
 
   const handleRunPreflight = async () => {
@@ -126,7 +149,7 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
       await loadStacks(stackName.trim());
     } catch (err: any) {
       if (err.code === 'PORT_COLLISION' && !force) {
-        warning(`Cannot save stack: port collision detected. Review preflight check.`);
+        warning('Cannot save stack: port collision detected. Review preflight check.');
         if (err.preflight) setPreflightResult(err.preflight);
       } else {
         error(`Failed to save stack: ${err.message}`);
@@ -136,13 +159,8 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
     }
   };
 
-  const handleStackAction = async (action: 'up' | 'down' | 'restart' | 'stop') => {
-    if (readOnly) return;
-    if (!selectedStack) return;
-    if (safeMode) {
-      warning('Safe mode is ON. Unlock safe mode in the sidebar to control stacks.');
-      return;
-    }
+  const runStackAction = async (action: 'up' | 'down' | 'restart' | 'stop') => {
+    if (readOnly || !selectedStack) return;
     setExecutingAction(action);
     setExecutionOutput('Executing docker compose…');
     try {
@@ -162,102 +180,96 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
     }
   };
 
+  const handleStackAction = (action: 'up' | 'down' | 'restart' | 'stop') => {
+    if (readOnly || !selectedStack) return;
+    if (safeMode) {
+      if (onUnlockAndRun) {
+        onUnlockAndRun(`Compose ${action} for ${selectedStack.name}`, () => runStackAction(action));
+      } else {
+        warning('Safe mode is ON. Unlock safe mode in the sidebar to control stacks.');
+      }
+      return;
+    }
+    void runStackAction(action);
+  };
+
   const confirmDeleteStack = async () => {
-    if (readOnly) return;
-    if (!selectedStack) return;
+    if (readOnly || !selectedStack) return;
     setShowDeleteConfirm(false);
     try {
       await api.deleteComposeStack(selectedStack.name);
       success(`Stack '${selectedStack.name}' deleted.`);
       setSelectedStack(null);
-      loadStacks();
+      void loadStacks();
     } catch (err: any) {
       error(`Failed to delete stack: ${err.message}`);
     }
   };
 
+  const selectedSource = selectedStack ? getStackSource(selectedStack) : 'portly';
+
   return (
-    <div className="portly-stacks-layout">
+    <div className="stacks-layout">
       {/* Left: Stacks Directory Panel */}
-      <div
-        style={{
-          background: 'var(--surface-1)',
-          border: '1px solid rgba(255,255,255,0.07)',
-          borderRadius: '14px',
-          padding: '18px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '14px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.06)', paddingBottom: '12px' }}>
+      <div className="stacks-sidebar">
+        <div className="panel-header" style={{ padding: 0, borderBottom: 'none' }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: 'var(--text)' }}>Compose Stacks</h2>
-            <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '2px' }}>{stacks.length} managed stack(s)</div>
+            <h2 className="drawer-title">Compose Stacks</h2>
+            <div className="drawer-subtitle">{stacks.length} stack(s)</div>
           </div>
           {!readOnly && (
-            <button
-              type="button"
-              className="c080"
-              style={{ fontSize: '12px', padding: '4px 10px' }}
-              onClick={handleNewStack}
-            >
+            <button type="button" className="btn-primary btn-sm" onClick={handleNewStack}>
               + New
             </button>
           )}
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', overflowY: 'auto', flex: 1 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', overflowY: 'auto', flex: 1 }}>
           {loading ? (
-            <div style={{ color: 'var(--muted)', textAlign: 'center', padding: '20px 0', fontSize: '12px' }}>Loading stacks…</div>
-          ) : stacks.length === 0 ? (
-            <div style={{ color: 'var(--muted)', textAlign: 'center', padding: '30px 10px', fontSize: '12px' }}>
-              No compose stacks yet. Click <strong>+ New</strong> to create your first multi-container stack.
+            <div className="drawer-subtitle" style={{ textAlign: 'center', padding: 'var(--space-5) 0' }}>
+              Loading stacks…
             </div>
+          ) : stacks.length === 0 ? (
+            <EmptyState
+              variant="empty"
+              title="No compose stacks yet"
+              message="Create a multi-container stack or start a Docker Compose project on this host."
+            />
           ) : (
             stacks.map((s) => {
               const isSelected = selectedStack?.name === s.name;
+              const src = getStackSource(s);
               return (
-                <div
+                <button
                   key={s.name}
-                  role="button"
-                  tabIndex={0}
+                  type="button"
                   aria-label={`Select stack ${s.name}`}
                   onClick={() => handleSelectStack(s)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleSelectStack(s);
-                    }
-                  }}
-                  style={{
-                    padding: '12px',
-                    borderRadius: '8px',
-                    background: isSelected ? 'rgba(140, 158, 255, 0.12)' : 'var(--surface-2)',
-                    border: isSelected ? '1px solid var(--accent)' : '1px solid rgba(255,255,255,0.06)',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '4px',
-                  }}
+                  className={`stack-list-item${isSelected ? ' is-active' : ''}`}
+                  style={{ textAlign: 'left', width: '100%' }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontWeight: 600, fontSize: '13px', color: 'var(--text)' }}>{s.name}</span>
-                    <span
-                      style={{
-                        width: '8px',
-                        height: '8px',
-                        borderRadius: '50%',
-                        background: s.status === 'running' ? 'var(--success)' : 'var(--muted)',
-                      }}
-                      title={s.status}
-                    />
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-2)' }}>
+                    <span style={{ fontWeight: 600, color: 'var(--text)' }}>{s.name}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                      <span className={`badge ${src === 'discovered' ? 'badge-neutral' : 'badge-accent'}`}>
+                        {src === 'discovered' ? 'Discovered' : 'Portly'}
+                      </span>
+                      <span
+                        className={`status-dot ${s.status === 'running' ? 'status-dot-up' : 'status-dot-unknown'}`}
+                        title={s.status}
+                      />
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--muted)' }}>
+                  <div
+                    className="drawer-subtitle"
+                    style={{ display: 'flex', justifyContent: 'space-between', marginTop: 'var(--space-1)' }}
+                  >
                     <span>{s.containers_running} container(s)</span>
-                    <span>{s.ports.length > 0 ? `:${s.ports.join(', :')}` : 'No ports'}</span>
+                    <span className="mono-num">
+                      {s.ports.length > 0 ? `:${s.ports.join(', :')}` : 'No ports'}
+                    </span>
                   </div>
-                </div>
+                </button>
               );
             })
           )}
@@ -265,23 +277,11 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
       </div>
 
       {/* Right: Stack Details & Editor Panel */}
-      <div
-        style={{
-          background: 'var(--surface-1)',
-          border: '1px solid rgba(255,255,255,0.07)',
-          borderRadius: '14px',
-          padding: '24px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '16px',
-          overflowY: 'auto',
-        }}
-      >
+      <div className="stacks-editor-pane">
         {selectedStack || isEditing ? (
           <>
-            {/* Header / Actions toolbar */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px', borderBottom: '1px solid rgba(255,255,255,0.07)', paddingBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 180px' }}>
+            <div className="stacks-editor-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', minWidth: 0, flex: '1 1 180px' }}>
                 {isEditing ? (
                   <input
                     type="text"
@@ -290,114 +290,128 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
                     value={stackName}
                     onChange={(e) => setStackName(e.target.value)}
                     placeholder="Stack Name"
-                    className="c220"
-                    style={{ fontSize: '16px', fontWeight: 600, width: '100%', maxWidth: '220px' }}
+                    aria-label="Stack Name"
+                    className="input"
+                    style={{ maxWidth: 260, fontWeight: 600 }}
                   />
                 ) : (
                   <div>
-                    <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: 'var(--text)' }}>{selectedStack?.name}</h2>
-                    <div style={{ fontSize: '12px', color: 'var(--muted)', marginTop: '2px' }}>
-                      Status: <strong style={{ color: selectedStack?.status === 'running' ? 'var(--success)' : 'var(--muted)' }}>{selectedStack?.status.toUpperCase()}</strong>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                      <h2 className="drawer-title">{selectedStack?.name}</h2>
+                      <span className={`badge ${selectedSource === 'discovered' ? 'badge-neutral' : 'badge-accent'}`}>
+                        {selectedSource === 'discovered' ? 'Discovered' : 'Portly'}
+                      </span>
+                    </div>
+                    <div className="drawer-subtitle">
+                      Status:{' '}
+                      <strong style={{ color: selectedStack?.status === 'running' ? 'var(--success)' : 'var(--muted)' }}>
+                        {selectedStack?.status.toUpperCase()}
+                      </strong>
+                      {selectedStack?.working_dir ? ` · ${selectedStack.working_dir}` : ''}
                     </div>
                   </div>
                 )}
               </div>
 
-              {!readOnly && <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {isEditing ? (
-                  <>
-                    <button
-                      type="button"
-                      className="c078"
-                      disabled={preflightChecking}
-                      onClick={handleRunPreflight}
-                    >
-                      {preflightChecking ? 'Validating…' : 'Preflight Validate'}
-                    </button>
-                    <button
-                      type="button"
-                      className="c080"
-                      disabled={saving}
-                      onClick={() => handleSaveStack(false)}
-                    >
-                      {saving ? 'Saving…' : 'Save Stack'}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="c078"
-                      onClick={() => setIsEditing(true)}
-                    >
-                      Edit YAML
-                    </button>
-                    <button
-                      type="button"
-                      className="c078"
-                      disabled={executingAction !== null}
-                      onClick={() => handleStackAction('up')}
-                      style={{ color: 'var(--success)', borderColor: 'rgba(94, 234, 212, 0.3)' }}
-                    >
-                      {executingAction === 'up' ? 'Deploying…' : 'Deploy (Up -d)'}
-                    </button>
-                    <button
-                      type="button"
-                      className="c078"
-                      disabled={executingAction !== null}
-                      onClick={() => handleStackAction('restart')}
-                    >
-                      Restart
-                    </button>
-                    <button
-                      type="button"
-                      className="c078"
-                      disabled={executingAction !== null}
-                      onClick={() => {
-                        // Safe mode stays gated by handleStackAction's own warning.
-                        if (safeMode) { handleStackAction('down'); return; }
-                        setShowDownConfirm(true);
-                      }}
-                      style={{ color: 'var(--danger)', borderColor: 'rgba(255, 138, 138, 0.3)' }}
-                    >
-                      Down
-                    </button>
-                    <button
-                      type="button"
-                      className="c077"
-                      title="Delete Stack"
-                      aria-label="Delete Stack"
-                      onClick={() => setShowDeleteConfirm(true)}
-                    >
-                      <Icon name="trash" size={14} />
-                    </button>
-                  </>
-                )}
-              </div>}
+              {!readOnly && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
+                  {isEditing ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={handleCancelEdit}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        disabled={preflightChecking}
+                        onClick={handleRunPreflight}
+                      >
+                        {preflightChecking ? 'Validating…' : 'Preflight Validate'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary btn-sm"
+                        disabled={saving}
+                        onClick={() => handleSaveStack(false)}
+                      >
+                        {saving ? 'Saving…' : 'Save Stack'}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={() => setIsEditing(true)}
+                      >
+                        Edit YAML
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        disabled={executingAction !== null}
+                        onClick={() => handleStackAction('up')}
+                      >
+                        {executingAction === 'up' ? 'Deploying…' : 'Deploy (Up -d)'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        disabled={executingAction !== null}
+                        onClick={() => handleStackAction('restart')}
+                      >
+                        Restart
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger btn-sm"
+                        disabled={executingAction !== null}
+                        onClick={() => {
+                          if (safeMode) {
+                            handleStackAction('down');
+                            return;
+                          }
+                          setShowDownConfirm(true);
+                        }}
+                      >
+                        Down
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-icon btn-sm is-ghost"
+                        title="Delete Stack"
+                        aria-label="Delete Stack"
+                        onClick={() => setShowDeleteConfirm(true)}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
-            {/* Preflight Result Banner */}
             {preflightResult && (
-              <div
-                style={{
-                  background: preflightResult.has_collision ? 'rgba(255,92,92,0.1)' : 'rgba(94,234,212,0.1)',
-                  border: `1px solid ${preflightResult.has_collision ? 'rgba(255,92,92,0.3)' : 'rgba(94,234,212,0.3)'}`,
-                  borderRadius: '8px',
-                  padding: '12px 16px',
-                  fontSize: '12.5px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div>
-                  <span style={{ fontWeight: 600, color: preflightResult.has_collision ? 'var(--danger)' : 'var(--success)' }}>
-                    {preflightResult.has_collision
-                      ? <><Icon name="warning" size={13} color="var(--danger)" /> {preflightResult.collisions.length} Port Collision(s) Detected:</>
-                      : <><Icon name="check" size={13} color="var(--success)" /> All Declared Ports Available!</>}
-                  </span>
+              <div className={`inspector-banner ${preflightResult.has_collision ? 'is-danger' : 'is-success'}`}>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {preflightResult.has_collision ? (
+                      <>
+                        <Icon name="warning" size={13} color="var(--danger)" />{' '}
+                        {preflightResult.collisions.length} Port Collision(s) Detected:
+                      </>
+                    ) : (
+                      <>
+                        <Icon name="check" size={13} color="var(--success)" /> All Declared Ports Available!
+                      </>
+                    )}
+                  </div>
                   {preflightResult.has_collision && (
-                    <div style={{ marginTop: '4px', color: 'var(--text)', fontSize: '11.5px' }}>
+                    <div className="drawer-subtitle" style={{ marginTop: 'var(--space-1)' }}>
                       {preflightResult.collisions.map((c) => `Port :${c.port} (${c.conflict_with})`).join(' · ')}
                     </div>
                   )}
@@ -405,8 +419,7 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
                 {preflightResult.has_collision && isEditing && !readOnly && (
                   <button
                     type="button"
-                    className="c078"
-                    style={{ fontSize: '11px', padding: '3px 8px' }}
+                    className="btn-secondary btn-xs"
                     onClick={() => handleSaveStack(true)}
                   >
                     Force Save Anyway
@@ -415,63 +428,48 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
               </div>
             )}
 
-            {/* YAML Editor Area */}
-            <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: '300px' }}>
-              <div style={{ fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>docker-compose.yml definition:</div>
+            <div className="field-group" style={{ flex: 1 }}>
+              <label htmlFor="stacks-yaml-editor" className="field-label">
+                {selectedStack?.config_file || 'docker-compose.yml definition'}
+              </label>
               <textarea
+                id="stacks-yaml-editor"
                 value={stackYaml}
                 onChange={(e) => setStackYaml(e.target.value)}
                 aria-label="docker-compose.yml definition"
                 readOnly={!isEditing}
                 rows={14}
-                className="c220"
-                style={{
-                  width: '100%',
-                  flex: 1,
-                  boxSizing: 'border-box',
-                  fontFamily: 'JetBrains Mono, monospace',
-                  fontSize: '12.5px',
-                  lineHeight: 1.6,
-                  background: isEditing ? 'var(--surface-2)' : 'var(--surface-input)',
-                  color: isEditing ? 'var(--text)' : 'var(--muted)',
-                }}
+                className="stacks-yaml-editor"
               />
             </div>
 
-            {/* Terminal Output Log Area */}
             {executionOutput && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '12px', color: 'var(--muted)', fontWeight: 600 }}>Execution Terminal Output:</span>
-                  <button type="button" className="c077" onClick={() => setExecutionOutput(null)} style={{ fontSize: '11px' }}><Icon name="x" size={11} /> Clear</button>
+                  <span className="field-label">Execution Terminal Output:</span>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    onClick={() => setExecutionOutput(null)}
+                  >
+                    <Icon name="x" size={11} /> Clear
+                  </button>
                 </div>
-                <div
-                  style={{
-                    background: 'var(--surface-terminal)',
-                    border: '1px solid rgba(255,255,255,0.08)',
-                    borderRadius: '8px',
-                    padding: '12px',
-                    fontFamily: 'JetBrains Mono, monospace',
-                    fontSize: '11.5px',
-                    maxHeight: '180px',
-                    overflowY: 'auto',
-                    whiteSpace: 'pre-wrap',
-                    color: 'var(--success)',
-                  }}
-                >
+                <div className="inspector-terminal" style={{ maxHeight: 180, overflowY: 'auto', whiteSpace: 'pre-wrap' }}>
                   {executionOutput}
                 </div>
               </div>
             )}
           </>
         ) : (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--muted)', fontSize: '14px' }}>
-            Select a stack from the left panel or click <strong>+ New</strong> to start.
-          </div>
+          <EmptyState
+            variant="empty"
+            title="Select a stack"
+            message="Choose a stack from the directory on the left or create a new Compose stack."
+          />
         )}
       </div>
 
-      {/* Down Confirmation Dialog */}
       <ConfirmDialog
         isOpen={showDownConfirm}
         title={`Stop & Remove Stack '${selectedStack?.name}'?`}
@@ -480,12 +478,11 @@ export const StacksView: React.FC<StacksViewProps> = ({ safeMode, readOnly = fal
         isDanger={true}
         onConfirm={() => {
           setShowDownConfirm(false);
-          handleStackAction('down');
+          void runStackAction('down');
         }}
         onCancel={() => setShowDownConfirm(false)}
       />
 
-      {/* Delete Confirmation Dialog */}
       <ConfirmDialog
         isOpen={showDeleteConfirm}
         title={`Delete Stack '${selectedStack?.name}'`}

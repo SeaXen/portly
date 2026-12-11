@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { UserManagementDrawer } from './UserManagementDrawer';
-import { AppDetailModal } from './AppDetailModal';
+import { AppDetailDrawer } from './inspector/AppDetailDrawer';
 import { AddAppModal } from './AddAppModal';
+import { ConflictsView } from './ConflictsView';
+import { StacksView } from './StacksView';
+import { App } from '../App';
 import { ToastProvider } from './Toast';
 import { api } from '../api';
 import type { AppItem } from '../types';
 
 vi.mock('../api', () => ({
+  resolveAppUrl: (app: AppItem) => app,
   api: {
     listUsers: vi.fn(),
     getAuditLogs: vi.fn(),
@@ -15,6 +19,20 @@ vi.mock('../api', () => ({
     checkPort: vi.fn(),
     getAppDetail: vi.fn(),
     checkPreflight: vi.fn(),
+    getPortReservations: vi.fn(),
+    getComposeStacks: vi.fn(),
+    getApps: vi.fn(),
+    getStats: vi.fn(),
+    getCategories: vi.fn(),
+    getRules: vi.fn(),
+    getViews: vi.fn(),
+    getSettings: vi.fn(),
+    getEvents: vi.fn(),
+    getAppTls: vi.fn(),
+    getAppMetricsHistory: vi.fn(),
+    getProxyConfig: vi.fn(),
+    getPortSnapshots: vi.fn(),
+    updateSettings: vi.fn(),
   },
 }));
 
@@ -24,6 +42,17 @@ const getAppLogs = vi.mocked(api.getAppLogs);
 const checkPort = vi.mocked(api.checkPort);
 const getAppDetail = vi.mocked(api.getAppDetail);
 const checkPreflight = vi.mocked(api.checkPreflight);
+const getPortReservations = vi.mocked(api.getPortReservations);
+const getComposeStacks = vi.mocked(api.getComposeStacks);
+const getApps = vi.mocked(api.getApps);
+const getStats = vi.mocked(api.getStats);
+const getCategories = vi.mocked(api.getCategories);
+const getRules = vi.mocked(api.getRules);
+const getViews = vi.mocked(api.getViews);
+const getSettings = vi.mocked(api.getSettings);
+const getEvents = vi.mocked(api.getEvents);
+const getAppTls = vi.mocked(api.getAppTls);
+const getProxyConfig = vi.mocked(api.getProxyConfig);
 
 const baseHostApp: AppItem = {
   id: 'host:python:9000',
@@ -52,6 +81,37 @@ describe('Final pre-Docker regression fixes', () => {
     listUsers.mockResolvedValue([]);
     getAppLogs.mockResolvedValue({ lines: [], count: 0 });
     checkPort.mockResolvedValue({ free: true, used_by: '' });
+    getPortReservations.mockResolvedValue({ reservations: [] });
+    getComposeStacks.mockResolvedValue({
+      stacks: [
+        {
+          name: 'demo-stack',
+          compose_yaml: 'services:\n  web:\n    image: nginx:alpine\n',
+          status: 'running',
+          containers_running: 1,
+          ports: [8080],
+          created_at: 0,
+          updated_at: 0,
+        },
+      ],
+    });
+    getApps.mockResolvedValue({
+      apps: [baseHostApp],
+      total: 1,
+      conflicts: [],
+      docker_status: { available: true, message: '' },
+      last_scan: Date.now() / 1000,
+    });
+    getStats.mockResolvedValue({} as any);
+    getCategories.mockResolvedValue([
+      { id: 'development', name: 'Development', color: '#8C9EFF', sort_order: 0, mode: 'auto' },
+    ]);
+    getRules.mockResolvedValue([]);
+    getViews.mockResolvedValue([]);
+    getSettings.mockResolvedValue({});
+    getEvents.mockResolvedValue([]);
+    getAppTls.mockResolvedValue({ available: false } as any);
+    getProxyConfig.mockResolvedValue({ configs: { caddy: '', nginx: '', traefik: '', cloudflared: '' } } as any);
   });
 
   it('renders audit log timestamps from the backend ts field', async () => {
@@ -69,7 +129,7 @@ describe('Final pre-Docker regression fixes', () => {
       </div>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Audit Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Audit Logs' }));
 
     expect(await screen.findByText('Admin logged in')).toBeTruthy();
     expect(screen.getByText(expectedTsText)).toBeTruthy();
@@ -79,8 +139,6 @@ describe('Final pre-Docker regression fixes', () => {
     getAppDetail.mockResolvedValue({
       app: {
         ...baseHostApp,
-        id: 'custom:app1',
-        source: 'custom',
         env: {
           DATABASE_URL: 'postgres://user:pass@localhost:5432/db?sslmode=require',
         },
@@ -92,7 +150,7 @@ describe('Final pre-Docker regression fixes', () => {
     render(
       <div id="portly-app-root">
         <ToastProvider>
-          <AppDetailModal
+          <AppDetailDrawer
             app={baseHostApp}
             onClose={vi.fn()}
             categories={[]}
@@ -103,16 +161,17 @@ describe('Final pre-Docker regression fixes', () => {
       </div>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'env' }));
     expect(
       await screen.findByText('postgres://user:pass@localhost:5432/db?sslmode=require'),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'ports' }));
-    await waitFor(() => {
-      const applyBtn = screen.getByRole('button', { name: 'Apply and recreate' }) as HTMLButtonElement;
-      expect(applyBtn.disabled).toBe(true);
-    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Network & Ports' }));
+    const applyBtn = (await screen.findByRole(
+      'button',
+      { name: 'Apply and recreate' },
+      { timeout: 4000 },
+    )) as HTMLButtonElement;
+    expect(applyBtn.disabled).toBe(true);
     expect(screen.getByRole('note')).toBeTruthy();
   });
 
@@ -159,5 +218,62 @@ describe('Final pre-Docker regression fixes', () => {
     fireEvent.click(remapBtn);
 
     expect(textarea.value).toBe('docker run -d -p 8081:8080 nginx');
+  });
+
+  it('defaults App to HomeView', async () => {
+    render(
+      <div id="portly-app-root">
+        <ToastProvider>
+          <App user={{ username: 'admin', role: 'admin' }} onLogout={vi.fn()} />
+        </ToastProvider>
+      </div>,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('.home-view')).toBeTruthy();
+    });
+  });
+
+  it('opens AppDetailDrawer on initialTab="network" from ConflictsView Fix Port button', async () => {
+    const onOpenDetail = vi.fn();
+    render(
+      <div id="portly-app-root">
+        <ToastProvider>
+          <ConflictsView
+            conflicts={[{ port: 9000, proto: 'tcp', apps: ['Local Worker'] } as any]}
+            apps={[baseHostApp]}
+            onOpenDetail={onOpenDetail}
+            onSelectNav={vi.fn()}
+          />
+        </ToastProvider>
+      </div>,
+    );
+
+    const fixBtn = await screen.findByRole('button', { name: /Fix Port/i });
+    fireEvent.click(fixBtn);
+    expect(onOpenDetail).toHaveBeenCalledWith(baseHostApp, 'network');
+  });
+
+  it('provides a working Cancel button in StacksView when editing or creating', async () => {
+    render(
+      <div id="portly-app-root">
+        <ToastProvider>
+          <StacksView safeMode={false} />
+        </ToastProvider>
+      </div>,
+    );
+
+    const editBtn = await screen.findByRole('button', { name: /Edit YAML/i });
+    fireEvent.click(editBtn);
+
+    const yamlInput = screen.getByLabelText('docker-compose.yml definition') as HTMLTextAreaElement;
+    fireEvent.change(yamlInput, { target: { value: 'modified: true' } });
+
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('docker-compose.yml definition') as HTMLTextAreaElement).readOnly).toBe(true);
+    });
   });
 });
