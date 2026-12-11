@@ -6,10 +6,6 @@ import socket
 import ssl
 from typing import Any, Dict
 
-from cryptography import x509
-from cryptography.hazmat.backends import default_backend
-from cryptography.x509.oid import ExtensionOID, NameOID
-
 logger = logging.getLogger("portly.tls_inspector")
 
 
@@ -48,6 +44,10 @@ def inspect_tls_certificate(host: str, port: int, timeout: float = 2.0) -> Dict[
         return _tls_error("No certificate received from server")
 
     try:
+        from cryptography import x509
+        from cryptography.hazmat.backends import default_backend
+        from cryptography.x509.oid import ExtensionOID, NameOID
+
         cert = x509.load_der_x509_certificate(der_cert, default_backend())
 
         def _get_name(name_obj):

@@ -395,7 +395,7 @@ export const LogsTerminalTab: React.FC<LogsTerminalTabProps> = ({
                   </span>
                 </span>
               </div>
-              <pre className="inspector-code-block">{execRes.output || '(No output)'}</pre>
+              <pre className="inspector-code-block" tabIndex={0}>{execRes.output || '(No output)'}</pre>
             </div>
           )}
         </div>

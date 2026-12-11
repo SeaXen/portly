@@ -57,16 +57,17 @@ def test_audit_pages_clean_desktop_and_mobile(audit_page: Page):
         overflow = audit_page.evaluate("() => document.documentElement.scrollWidth > document.documentElement.clientWidth")
         assert not overflow, f"Horizontal overflow on {nav} at 1440px"
 
-    # Mobile 390px overflow check
+    # Mobile 390px overflow check via BottomNav
     audit_page.set_viewport_size({"width": 390, "height": 844})
-    for nav in ["Home", "Services", "Stacks", "Conflicts", "Activity"]:
-        menu_btn = audit_page.locator('button[aria-label="Open navigation menu"]')
-        if menu_btn.is_visible():
-            menu_btn.click()
-        audit_page.locator(f'button.sidebar-nav-item:has-text("{nav}")').click()
-        audit_page.wait_for_timeout(400)
+    for label in ["Home", "Apps", "Stacks", "Alerts"]:
+        audit_page.locator(f'nav[aria-label="Mobile navigation"] button:has-text("{label}")').click()
+        audit_page.wait_for_timeout(300)
         overflow = audit_page.evaluate("() => document.documentElement.scrollWidth > document.documentElement.clientWidth")
-        assert not overflow, f"Horizontal overflow on {nav} at 390px"
+        assert not overflow, f"Horizontal overflow on {label} at 390px"
+    audit_page.locator('nav[aria-label="Mobile navigation"] button:has-text("More")').click()
+    audit_page.locator('.bn-more-sheet button:has-text("Activity")').click()
+    audit_page.wait_for_timeout(300)
+    assert not audit_page.evaluate("() => document.documentElement.scrollWidth > document.documentElement.clientWidth"), "Horizontal overflow on Activity at 390px"
 
     assert audit_page.page_errors == []
     assert audit_page.console_errors == []
@@ -235,7 +236,7 @@ def test_audit_user_management_crud(audit_page: Page):
     drawer.locator('button[aria-label="Close user management drawer"]').click()
 
 
-def test_audit_accent_persists_after_reload(audit_page: Page):
+def test_audit_accent_persists_after_reload(audit_page: Page, portly_server: str):
     """Changing accent color persists across full page reload."""
     audit_page.locator('button.sidebar-user-btn:has-text("Settings")').click()
     drawer = audit_page.locator(".drawer-panel")
@@ -250,6 +251,12 @@ def test_audit_accent_persists_after_reload(audit_page: Page):
     audit_page.wait_for_selector(".app-sidebar", timeout=12000)
     val = audit_page.evaluate("() => getComputedStyle(document.documentElement).getPropertyValue('--user-accent').trim().toLowerCase()")
     assert val in ("#ef4444", "rgb(239, 68, 68)"), f"Expected persisted accent, got {val!r}"
+    # Restore default accent so subsequent E2E tests on shared server start clean
+    audit_page.request.patch(
+        f"{portly_server}/api/settings",
+        headers={"Origin": portly_server, "Content-Type": "application/json"},
+        data='{"accent":"#7C93FF"}',
+    )
 
 
 def test_audit_export_and_import_roundtrip(audit_page: Page, portly_server):

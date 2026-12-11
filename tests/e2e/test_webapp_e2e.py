@@ -55,15 +55,13 @@ def test_webapp_shell_and_title(page: Page):
     expect(telemetry).to_contain_text("CPU", ignore_case=True)
     expect(telemetry).to_contain_text(re.compile(r"Memory|RAM", re.I))
 
-    # Verify 1-click launch anchor vs Inspect action on seeded Home app card
-    launch_link = page.locator('.home-view a.app-card-launch:has-text("E2E Seed App")')
-    expect(launch_link).to_be_visible()
-    expect(launch_link).to_have_attribute("href", re.compile(r"^http://127\.0\.0\.1:59999/?$"))
-    expect(launch_link).to_have_attribute("target", "_blank")
+    # Verify launch action vs Details action on seeded Home tile (Compact Dock default)
+    open_btn = page.locator('.home-view button[aria-label="Open E2E Seed App"]').first
+    expect(open_btn).to_be_visible()
 
-    inspect_btn = page.locator('.home-view button[aria-label="Inspect E2E Seed App"]')
-    expect(inspect_btn).to_be_visible()
-    inspect_btn.click()
+    details_btn = page.locator('.home-view button[aria-label="Details for E2E Seed App"]').first
+    expect(details_btn).to_be_visible()
+    details_btn.click()
     drawer = page.locator(".drawer-panel--inspector")
     expect(drawer).to_be_visible(timeout=5000)
     expect(drawer).to_contain_text("E2E Seed App")
@@ -184,24 +182,25 @@ def test_customize_settings_drawer(page: Page):
 
 
 def test_theme_toggle(page: Page):
-    """Test cycling across dark, light, oled, and system themes."""
-    theme_btn = page.locator('button[aria-label="Cycle theme"]')
-    expect(theme_btn).to_be_visible()
-
+    """Test cycling across dark, light, oled, and system themes via More menu."""
     html_el = page.locator("html")
     expect(html_el).to_have_attribute("data-theme", "dark")
 
+    def cycle_theme():
+        page.locator('button[aria-label="More actions"]').click()
+        page.locator('[role="menuitem"]:has-text("Theme:")').click()
+
     # Cycle to light
-    theme_btn.click()
+    cycle_theme()
     expect(html_el).to_have_attribute("data-theme", "light")
 
     # Cycle to oled
-    theme_btn.click()
+    cycle_theme()
     expect(html_el).to_have_attribute("data-theme", "oled")
 
     # Cycle through system -> back to dark
-    theme_btn.click()
-    theme_btn.click()
+    cycle_theme()
+    cycle_theme()
     expect(html_el).to_have_attribute("data-theme", "dark")
 
 

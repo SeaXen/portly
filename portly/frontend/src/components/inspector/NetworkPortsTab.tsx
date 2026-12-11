@@ -636,7 +636,7 @@ export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
 
         {proxyData && (
           <div className="inspector-code-wrap">
-            <pre className="inspector-code-block">{proxyData.configs[proxyFormat]}</pre>
+            <pre className="inspector-code-block" tabIndex={0}>{proxyData.configs[proxyFormat]}</pre>
             <button
               type="button"
               className="btn-secondary btn-xs inspector-code-copy"

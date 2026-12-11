@@ -2,6 +2,7 @@
 
 import asyncio
 import csv
+import gc
 import hmac
 import io
 import ipaddress
@@ -80,7 +81,7 @@ def _invalidate_public_host_cache():
     _public_host_cache = None
 
 
-_last_client_activity: float = time.monotonic()
+_last_client_activity: Optional[float] = None
 
 
 def _mark_client_activity():
@@ -89,7 +90,9 @@ def _mark_client_activity():
 
 
 def _is_dashboard_active() -> bool:
-    return bool(_sse_subscribers) or (time.monotonic() - _last_client_activity) < 30.0
+    return bool(_sse_subscribers) or (
+        _last_client_activity is not None and (time.monotonic() - _last_client_activity) < 30.0
+    )
 
 
 def poller_sleep_seconds(interval: float, dashboard_active: bool, wants_events: bool) -> float:
@@ -106,6 +109,7 @@ _SSE_VOLATILE_FIELDS = (
     "stats_age_sec",
     "cpu_percent",
     "ram_mb",
+    "ram_limit_mb",
     "net_rx_mb",
     "net_tx_mb",
     "block_read_mb",
@@ -413,8 +417,15 @@ async def lifespan(app: FastAPI):
     set_activity_probe(_is_dashboard_active)
     set_active_clients(len(_sse_subscribers))
     enable_docker_background_workers()
-    # Initial scan
+    # Initial scan + one-shot startup WebProbe sweep so HTTP listeners are classified
+    # before dashboard clients connect instead of dribbling snapshots over the first minute.
     await refresh_discovery()
+    try:
+        if await _probe_unprobed_listeners(limit=64) > 0:
+            await refresh_discovery()
+    except Exception as e:
+        logger.debug(f"Initial WebProbe sweep skipped: {e}")
+    gc.collect()
 
     # Restore the auto-relock window after a restart: unlock state lives in the
     # DB, so a timed unlock must not become permanent across restarts.
@@ -462,7 +473,7 @@ async def lifespan(app: FastAPI):
         last_check: Dict[str, float] = {}
         last_tls_check: Dict[str, float] = {}
         while True:
-            await asyncio.sleep(10.0)
+            await asyncio.sleep(10.0 if _is_dashboard_active() else 60.0)
             try:
                 await poll_health_and_tls_once(last_check, last_tls_check)
             except Exception as e:
@@ -472,8 +483,10 @@ async def lifespan(app: FastAPI):
     async def background_maintenance():
         maintenance_tick = 0
         while True:
-            await asyncio.sleep(5)  # Check every 5 seconds for responsive auto-relock
-            maintenance_tick += 1
+            # Sleep 30s when safe mode is already locked to avoid needless idle wakeups.
+            sleep_sec = 5.0 if _safe_mode_unlocked_at is not None else 30.0
+            await asyncio.sleep(sleep_sec)
+            maintenance_tick += 1 if sleep_sec <= 5.0 else 6
             await _background_maintenance_step(maintenance_tick)
 
     poller_task = asyncio.create_task(background_poller())
@@ -1291,7 +1304,11 @@ async def poll_health_and_tls_once(
                             _cached_apps[idx] = updated_item
                             break
 
-    # Probe up to 8 un-probed local listening TCP ports per cycle for is_web classification
+    # Probe up to 16 un-probed local listening TCP ports per cycle for is_web classification
+    await _probe_unprobed_listeners(limit=16)
+
+
+async def _probe_unprobed_listeners(limit: int = 16) -> int:
     wp = get_shared_web_probe()
     unprobed: List[Tuple[str, int]] = []
     seen_targets: Set[Tuple[str, int]] = set()
@@ -1304,10 +1321,18 @@ async def poll_health_and_tls_once(
         seen_targets.add(target)
         if wp.cached(*target) is None:
             unprobed.append(target)
-            if len(unprobed) >= 8:
+            if len(unprobed) >= limit:
                 break
-    if unprobed:
-        await asyncio.gather(*(wp.probe(h, p) for h, p in unprobed))
+    if not unprobed:
+        return 0
+    sem = asyncio.Semaphore(12)
+
+    async def _bounded_probe(host: str, port: int):
+        async with sem:
+            return await wp.probe(host, port)
+
+    await asyncio.gather(*(_bounded_probe(h, p) for h, p in unprobed))
+    return len(unprobed)
 
 
 @app.get("/api/apps/{app_id:path}/proxy-config")

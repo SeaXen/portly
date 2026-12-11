@@ -103,7 +103,7 @@
   --muted: #8892A6;
 
   --accent: var(--user-accent, #7C93FF);
-  --accent-text: var(--accent);
+  --accent-text: color-mix(in srgb, var(--accent) 55%, #FFFFFF);
   --accent-solid: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 32%, transparent);
@@ -223,7 +223,7 @@
   --muted: #8A94A8;
 
   --accent: var(--user-accent, #7C93FF);
-  --accent-text: var(--accent);
+  --accent-text: color-mix(in srgb, var(--accent) 55%, #FFFFFF);
   --accent-solid: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 34%, transparent);

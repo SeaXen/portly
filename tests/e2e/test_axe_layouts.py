@@ -33,7 +33,7 @@ def test_axe_all_layouts_themes_viewports(authenticated_context, portly_server: 
                         arg=theme,
                         timeout=8000,
                     )
-                    page.wait_for_timeout(160)
+                    page.wait_for_timeout(350)
 
                     page.evaluate(axe_source)
                     result = page.evaluate(

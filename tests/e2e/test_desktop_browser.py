@@ -185,18 +185,19 @@ def test_desktop_realtime_search_filtering(desktop_page: Page):
     all_chip = desktop_page.locator('.home-filter-pills button.filter-chip:has-text("All")')
     custom_chip.click()
     expect(custom_chip).to_have_class(re.compile(r"\bis-active\b"))
-    expect(desktop_page.locator('.home-view .app-card:has-text("E2E Seed App")')).to_be_visible()
+    expect(desktop_page.locator('.home-view .dock-tile:has-text("E2E Seed App")')).to_be_visible()
     all_chip.click()
     expect(all_chip).to_have_class(re.compile(r"\bis-active\b"))
 
 
 def test_desktop_kiosk_wallboard_mode(desktop_page: Page):
-    """Test toggling Kiosk wallboard display mode via TopBar button."""
-    kiosk_btn = desktop_page.locator('button[aria-label="Enter kiosk mode"]')
-    expect(kiosk_btn).to_be_visible()
+    """Test toggling Kiosk wallboard display mode via More actions menu."""
+    desktop_page.locator('button[aria-label="More actions"]').click()
+    kiosk_item = desktop_page.locator('[role="menuitem"]:has-text("Enter kiosk mode")')
+    expect(kiosk_item).to_be_visible()
 
     # Enter Kiosk Mode
-    kiosk_btn.click()
+    kiosk_item.click()
 
     # Verify floating exit button appears and sidebar hides
     exit_kiosk_btn = desktop_page.locator('button:has-text("Exit Kiosk")')
@@ -211,25 +212,25 @@ def test_desktop_kiosk_wallboard_mode(desktop_page: Page):
 
 
 def test_desktop_export_menu(desktop_page: Page):
-    """Test opening the Export menu and verifying CSV, Markdown, and JSON links."""
-    export_btn = desktop_page.locator('button[aria-label="Export or restore backup"]')
-    expect(export_btn).to_be_visible()
+    """Test opening the More actions menu and verifying CSV, Markdown, and JSON export links."""
+    more_btn = desktop_page.locator('button[aria-label="More actions"]')
+    expect(more_btn).to_be_visible()
 
-    # Click to open export menu
-    export_btn.click()
+    # Click to open menu
+    more_btn.click()
 
     # Verify CSV link
-    csv_link = desktop_page.locator('a:has-text("CSV Table")')
+    csv_link = desktop_page.locator('a:has-text("Export CSV Table")')
     expect(csv_link).to_be_visible()
     expect(csv_link).to_have_attribute("href", re.compile(r"/api/export\?format=csv"))
 
     # Verify Markdown link
-    md_link = desktop_page.locator('a:has-text("Markdown Sheet")')
+    md_link = desktop_page.locator('a:has-text("Export Markdown Sheet")')
     expect(md_link).to_be_visible()
     expect(md_link).to_have_attribute("href", re.compile(r"/api/export\?format=markdown"))
 
     # Verify JSON link
-    json_link = desktop_page.locator('a:has-text("Full JSON Backup")')
+    json_link = desktop_page.locator('a:has-text("Export JSON Backup")')
     expect(json_link).to_be_visible()
     expect(json_link).to_have_attribute("href", re.compile(r"/api/export\?format=json"))
 

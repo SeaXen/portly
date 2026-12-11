@@ -27,7 +27,7 @@
   --accent-deep: var(--accent-hover);
   --accent-surface: var(--accent-soft);
   --app-accent: var(--accent);
-  --on-accent: #1E222A;
+  --on-accent: #090A0E;
 
   --success: #A3BE8C;
   --success-soft: color-mix(in srgb, var(--success) 16%, transparent);

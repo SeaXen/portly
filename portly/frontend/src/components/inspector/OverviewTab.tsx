@@ -464,7 +464,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
 
           {composeData?.content && (
             <div className="inspector-code-wrap">
-              <pre className="inspector-code-block">{composeData.content}</pre>
+              <pre className="inspector-code-block" tabIndex={0}>{composeData.content}</pre>
               <button
                 type="button"
                 className="btn-secondary btn-xs inspector-code-copy"

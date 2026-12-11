@@ -284,7 +284,7 @@ def _stats_worker_loop() -> None:
                 and not _stats_stop_event.is_set()
                 and _active_clients <= 0
             ):
-                _stats_cond.wait(timeout=1.0)
+                _stats_cond.wait(timeout=None)
         if not _background_workers_enabled or _stats_stop_event.is_set():
             break
         if not _docker_available or not _client:
