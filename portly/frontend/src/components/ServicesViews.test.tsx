@@ -524,5 +524,91 @@ describe('ServicesViews', () => {
       expect(screen.queryByRole('button', { name: /Density|Compact|Comfy/i })).toBeNull();
       expect(screen.queryByRole('button', { name: /Customize/i })).toBeNull();
     });
+
+    it('renders mobile Filters toggle button on phone and SystemPortsChip when toggled', () => {
+      const origWidth = window.innerWidth;
+      Object.defineProperty(window, 'innerWidth', { value: 390, writable: true, configurable: true });
+      const onToggleSys = vi.fn();
+
+      try {
+        render(
+          <ServicesToolbar
+            viewType="table"
+            onChangeViewType={vi.fn()}
+            sourceFilter=""
+            onChangeSourceFilter={vi.fn()}
+            statusFilter=""
+            onChangeStatusFilter={vi.fn()}
+            tagFilter=""
+            onChangeTagFilter={vi.fn()}
+            tags={[]}
+            sortBy="name"
+            sortDir="asc"
+            onChangeSort={vi.fn()}
+            groupBy="none"
+            onChangeGroupBy={vi.fn()}
+            showHidden={false}
+            onToggleShowHidden={vi.fn()}
+            hiddenCount={0}
+            density="compact"
+            onChangeDensity={vi.fn()}
+            onToggleCustomize={vi.fn()}
+            showSystemPorts={false}
+            systemPortsCount={4}
+            onToggleShowSystemPorts={onToggleSys}
+          />,
+        );
+
+        const filtersBtn = screen.getByRole('button', { name: /Filters/i });
+        expect(filtersBtn).toBeTruthy();
+        fireEvent.click(filtersBtn);
+        expect(document.querySelector('.svc-filter-sheet')).toBeTruthy();
+
+        const sysChip = screen.getByRole('button', { name: /Show system ports \(4\)/i });
+        fireEvent.click(sysChip);
+        expect(onToggleSys).toHaveBeenCalledTimes(1);
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { value: origWidth, writable: true, configurable: true });
+      }
+    });
+  });
+
+  describe('Task 5.2 responsive cards, display names, and Copy for non-web', () => {
+    it('renders .svc-card mobile cards instead of table at phone width and displays display_name + Copy for non-web', () => {
+      const origWidth = window.innerWidth;
+      Object.defineProperty(window, 'innerWidth', { value: 390, writable: true, configurable: true });
+      const nonWeb = makeApp({
+        id: 'host:pg:5432',
+        source: 'host',
+        name: 'postgres',
+        display_name: 'PostgreSQL',
+        port: 5432,
+        is_web: false,
+        open_url: '',
+      });
+
+      try {
+        const { container } = render(
+          <TableView
+            apps={[nonWeb]}
+            selectedIds={[]}
+            onToggleSelect={vi.fn()}
+            onSelectAll={vi.fn()}
+            categories={categories}
+            density="compact"
+            onOpenDetail={vi.fn()}
+            safeMode={false}
+          />,
+        );
+
+        expect(container.querySelector('.svc-card')).toBeTruthy();
+        expect(container.querySelector('.services-table')).toBeNull();
+        expect(screen.getByText('PostgreSQL')).toBeTruthy();
+        expect(screen.getByRole('button', { name: /Copy address for PostgreSQL/i })).toBeTruthy();
+        expect(screen.queryByRole('link', { name: /Open/i })).toBeNull();
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { value: origWidth, writable: true, configurable: true });
+      }
+    });
   });
 });

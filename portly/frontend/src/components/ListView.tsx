@@ -119,8 +119,9 @@ export const ListView: React.FC<ListViewProps> = React.memo(({
           )}
           <div className={`services-list ${density === 'comfy' ? 'is-comfy' : ''}`}>
             {grp.items.map((app) => {
+              const displayName = app.display_name || app.name;
               const launchUrl = (app.url_override || app.open_url || '').trim();
-              const isWebApp = /^https?:\/\//i.test(launchUrl);
+              const isWebApp = app.is_web !== false && /^https?:\/\//i.test(launchUrl);
 
               return (
                 <div key={app.id} className="service-list-row" data-app-id={app.id}>
@@ -130,16 +131,16 @@ export const ListView: React.FC<ListViewProps> = React.memo(({
                       role="img"
                       aria-label={`Status: ${app.status}`}
                     />
-                    <AppIcon appId={app.id} name={app.name} source={app.source} size={24} />
+                    <AppIcon appId={app.id} name={displayName} source={app.source} size={24} />
                     {isWebApp ? (
                       <a
                         href={launchUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="app-card-launch"
-                        title={`Open ${app.name} (${launchUrl})`}
+                        title={`Open ${displayName} (${launchUrl})`}
                       >
-                        <span>{app.name}</span>
+                        <span>{displayName}</span>
                       </a>
                     ) : (
                       <button
@@ -147,7 +148,7 @@ export const ListView: React.FC<ListViewProps> = React.memo(({
                         className="app-card-launch app-name-btn"
                         onClick={() => onOpenDetail(app, 'overview')}
                       >
-                        <span>{app.name}</span>
+                        <span>{displayName}</span>
                       </button>
                     )}
                     <span className="services-port mono-num">:{app.port || '—'}</span>
@@ -208,7 +209,7 @@ export const ListView: React.FC<ListViewProps> = React.memo(({
                     <button
                       type="button"
                       className="btn-icon btn-xs is-ghost"
-                      aria-label={`Details for ${app.name}`}
+                      aria-label={`Details for ${displayName}`}
                       onClick={() => onOpenDetail(app, 'overview')}
                     >
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

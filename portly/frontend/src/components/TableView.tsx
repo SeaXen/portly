@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { AppItem, Category } from '../types';
+import { useBreakpoint } from '../hooks/useBreakpoint';
 import { useOptionalTelemetry } from '../state/TelemetryContext';
 import { AppIcon } from './AppIcon';
 import { Icon } from './Icon';
 import { EmptyState } from './EmptyState';
+import { copyToClipboard } from './inspector/inspectorUtils';
 import type { InspectorTab } from './AppCard';
 
 interface TableViewProps {
@@ -128,9 +130,11 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
   isLoading = false,
   onResetFilters,
 }) => {
+  const bp = useBreakpoint();
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [pendingUnlockId, setPendingUnlockId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const allSelected = apps.length > 0 && apps.every((a) => selectedSet.has(a.id));
@@ -149,17 +153,17 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
 
   const gridCols = [
     '28px',
-    '22px',
-    'minmax(140px, 2fr)',
-    showPort ? '68px' : null,
-    showSource ? '76px' : null,
-    '104px',
-    showBind ? '92px' : null,
-    '80px',
-    showCpuRam ? '82px' : null,
-    showCpuRam ? '66px' : null,
-    showUptime ? '64px' : null,
-    'minmax(264px, auto)',
+    '20px',
+    'minmax(120px, 1.8fr)',
+    showPort ? '58px' : null,
+    showSource ? '68px' : null,
+    'minmax(76px, 0.9fr)',
+    showBind ? '82px' : null,
+    '70px',
+    showCpuRam ? '72px' : null,
+    showCpuRam ? '60px' : null,
+    showUptime ? '54px' : null,
+    'minmax(190px, auto)',
   ]
     .filter(Boolean)
     .join(' ');
@@ -245,6 +249,159 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
     );
   }
 
+  const handleCopyAddress = async (app: AppItem) => {
+    const host =
+      app.host || (app.bind && app.bind !== '0.0.0.0' && app.bind !== '::' ? app.bind : 'localhost');
+    const addr = app.port > 0 ? `${host}:${app.port}` : host;
+    const ok = await copyToClipboard(addr);
+    if (ok) {
+      setCopiedId(app.id);
+      setTimeout(() => setCopiedId((prev) => (prev === app.id ? null : prev)), 1500);
+    }
+  };
+
+  if (bp === 'phone') {
+    return (
+      <div className="svc-cards">
+        {groups.map((grp, grpIdx) => (
+          <React.Fragment key={grp.name || grpIdx}>
+            {grp.name && (
+              <div className="services-table-group-header">
+                <span>{grp.name}</span>
+                <span className="badge badge-mono">{grp.items.length}</span>
+              </div>
+            )}
+            {grp.items.map((app) => {
+              const displayName = app.display_name || app.name;
+              const isSelected = selectedSet.has(app.id);
+              const catName = getCategoryName(app.category_id);
+              const launchUrl = (app.url_override || app.open_url || '').trim();
+              const isWebApp = app.is_web !== false && /^https?:\/\//i.test(launchUrl);
+              const nextAction: 'start' | 'stop' = app.status === 'down' ? 'start' : 'stop';
+              const runLifecycle = (e: React.MouseEvent) => {
+                if (nextAction === 'start') {
+                  if (onStartStop) onStartStop(app, 'start');
+                  else onQuickStart?.(app, e);
+                } else {
+                  if (onStartStop) onStartStop(app, 'stop');
+                  else onQuickStop?.(app, e);
+                }
+              };
+
+              return (
+                <article
+                  key={app.id}
+                  data-app-id={app.id}
+                  className={`svc-card${isSelected ? ' is-selected' : ''}`}
+                >
+                  <div className="svc-card-head">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${displayName}`}
+                      checked={isSelected}
+                      onChange={() => onToggleSelect(app.id)}
+                      className="checkbox"
+                    />
+                    <AppIcon appId={app.id} name={displayName} source={app.source} size={32} />
+                    <div className="app-card-title-wrap">
+                      <button
+                        type="button"
+                        className="app-card-launch app-name-btn"
+                        onClick={() => onOpenDetail(app, 'overview')}
+                      >
+                        <span>{displayName}</span>
+                      </button>
+                      <span className="app-card-metrics mono-num">
+                        {app.port ? `:${app.port}` : '—'} · {app.source} · {catName} · {app.bind}
+                      </span>
+                    </div>
+                    <span className="status-pill">
+                      <span className={`status-dot status-dot-${app.status}`} role="img" aria-label={`Status: ${app.status}`} />
+                      <span>{app.status}</span>
+                    </span>
+                  </div>
+
+                  <div className="svc-card-actions">
+                    {isWebApp ? (
+                      <a
+                        href={launchUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn-primary btn-xs svc-card-tap"
+                        aria-label={`Open ${displayName}`}
+                      >
+                        Open ↗
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-secondary btn-xs svc-card-tap"
+                        aria-label={`Copy address for ${displayName}`}
+                        onClick={() => void handleCopyAddress(app)}
+                      >
+                        {copiedId === app.id ? 'Copied' : 'Copy'}
+                      </button>
+                    )}
+
+                    {!readOnly && onTogglePin && (
+                      <button
+                        type="button"
+                        className={`btn-secondary btn-xs svc-card-tap ${app.pinned ? 'is-pinned' : ''}`}
+                        aria-label={app.pinned ? `Unpin ${displayName}` : `Pin ${displayName}`}
+                        aria-pressed={app.pinned}
+                        onClick={() => onTogglePin(app)}
+                      >
+                        {app.pinned ? 'Pinned' : 'Pin'}
+                      </button>
+                    )}
+
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        className="btn-secondary btn-xs svc-card-tap"
+                        aria-label={`${nextAction === 'start' ? 'Start' : 'Stop'} ${displayName}`}
+                        onClick={(e) => {
+                          if (safeMode && onUnlockAndRun) {
+                            onUnlockAndRun(`${nextAction} ${displayName}`, () => runLifecycle(e));
+                          } else {
+                            runLifecycle(e);
+                          }
+                        }}
+                      >
+                        {nextAction === 'start' ? 'Start' : 'Stop'}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs svc-card-tap"
+                      aria-label={`Logs for ${displayName}`}
+                      onClick={(e) => {
+                        if (onQuickLogs) onQuickLogs(app, e);
+                        else onOpenDetail(app, 'logs');
+                      }}
+                    >
+                      Logs
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs svc-card-tap"
+                      aria-label={`Details for ${displayName}`}
+                      onClick={() => onOpenDetail(app, 'overview')}
+                    >
+                      Details
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </React.Fragment>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className={`services-table-wrap ${density === 'comfy' ? 'is-comfy' : ''}`}>
       <div className="services-table">
@@ -281,10 +438,11 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
             )}
 
             {grp.items.map((app) => {
+              const displayName = app.display_name || app.name;
               const isSelected = selectedSet.has(app.id);
               const catName = getCategoryName(app.category_id);
               const launchUrl = (app.url_override || app.open_url || '').trim();
-              const isWebApp = /^https?:\/\//i.test(launchUrl);
+              const isWebApp = app.is_web !== false && /^https?:\/\//i.test(launchUrl);
               const isTlsExpired = Boolean(app.tls_expired);
               const isTlsExpiring =
                 !isTlsExpired && typeof app.tls_days_remaining === 'number' && app.tls_days_remaining <= 30;
@@ -361,7 +519,7 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
 
                   {/* Name & Subtext */}
                   <div className="services-cell">
-                    <AppIcon appId={app.id} name={app.name} source={app.source} size={28} />
+                    <AppIcon appId={app.id} name={displayName} source={app.source} size={28} />
                     <div className="app-card-title-wrap">
                       {isWebApp ? (
                         <a
@@ -369,9 +527,9 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
                           target="_blank"
                           rel="noopener noreferrer"
                           className="app-card-launch"
-                          title={`Open ${app.name} (${launchUrl})`}
+                          title={`Open ${displayName} (${launchUrl})`}
                         >
-                          <span>{app.name}</span>
+                          <span>{displayName}</span>
                         </a>
                       ) : (
                         <button
@@ -379,7 +537,7 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
                           className="app-card-launch app-name-btn"
                           onClick={() => onOpenDetail(app, 'overview')}
                         >
-                          <span>{app.name}</span>
+                          <span>{displayName}</span>
                         </button>
                       )}
                       <span className="app-card-metrics">
@@ -457,17 +615,27 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
 
                   {/* Actions */}
                   <div className="services-cell services-row-actions">
-                    {isWebApp && (
+                    {isWebApp ? (
                       <a
                         href={launchUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="btn-ghost btn-xs"
-                        aria-label={`Open ${app.name}`}
-                        title={`Open ${app.name} in new tab`}
+                        aria-label={`Open ${displayName}`}
+                        title={`Open ${displayName} in new tab`}
                       >
                         Open ↗
                       </a>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-ghost btn-xs"
+                        aria-label={`Copy address for ${displayName}`}
+                        title="Copy address"
+                        onClick={() => void handleCopyAddress(app)}
+                      >
+                        {copiedId === app.id ? 'Copied' : 'Copy'}
+                      </button>
                     )}
 
                     {!readOnly && onTogglePin && (

@@ -330,8 +330,55 @@
 }
 
 .services-table {
-  min-width: 1180px;
+  min-width: 0;
   width: 100%;
+}
+
+.svc-cards {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.svc-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.svc-card.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.svc-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.svc-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.svc-card-tap {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.svc-filter-sheet {
+  padding: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
 }
 
 .services-table-head,

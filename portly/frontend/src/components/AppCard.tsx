@@ -166,7 +166,7 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
       >
         <div className="app-card-head">
           <div className="app-card-icon">
-            <AppIcon appId={app.id} name={app.name} source={app.source} size={compact ? 28 : 32} />
+            <AppIcon appId={app.id} name={app.display_name || app.name} source={app.source} size={compact ? 28 : 32} />
           </div>
 
           <div className="app-card-title-wrap">
@@ -176,9 +176,9 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
                 target="_blank"
                 rel="noopener noreferrer"
                 className="app-card-launch"
-                title={`Open ${app.name} (${launchUrl})`}
+                title={`Open ${app.display_name || app.name} (${launchUrl})`}
               >
-                <span>{app.name}</span>
+                <span>{app.display_name || app.name}</span>
                 <span className="app-card-launch-hint" aria-hidden="true">
                   <svg
                     width="13"

@@ -126,7 +126,6 @@ def test_audit_add_edit_pin_hide_custom_app(audit_page: Page):
         expect(drawer).not_to_be_visible(timeout=8000)
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-09: AppDetailDrawer triggers a second SafeModeUnlockPrompt modal after inline unlock")
 def test_audit_start_stop_custom_app_with_safe_mode(audit_page: Page):
     """Safe Mode blocks start when locked; unlocking starts custom http.server and stopping stops it."""
     port = _free_port()
@@ -224,7 +223,6 @@ def test_audit_user_management_crud(audit_page: Page):
     drawer.locator('button[aria-label="Close user management drawer"]').click()
 
 
-@pytest.mark.xfail(strict=True, reason="BUG-10: Accent color sent as accent_color instead of accent and rejected by backend")
 def test_audit_accent_persists_after_reload(audit_page: Page):
     """Changing accent color persists across full page reload."""
     audit_page.locator('button.sidebar-user-btn:has-text("Settings")').click()

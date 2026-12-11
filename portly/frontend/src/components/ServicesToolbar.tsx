@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Category, ViewItem } from '../types';
+import { useBreakpoint } from '../hooks/useBreakpoint';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Dropdown } from './Dropdown';
 import { Icon } from './Icon';
+import { SystemPortsChip } from './SystemPortsChip';
 
 export type ServicesViewType = 'table' | 'grid' | 'list' | 'board';
 
@@ -47,6 +49,9 @@ export interface ServicesToolbarProps {
   onSaveCurrentView?: (name: string, payload?: SavedViewPayload) => void;
   onDeleteView?: (viewId: string) => void;
   readOnly?: boolean;
+  showSystemPorts?: boolean;
+  systemPortsCount?: number;
+  onToggleShowSystemPorts?: () => void;
 }
 
 const DEFAULT_VIEW_IDS = new Set(['all', 'dev', 'exposed', 'docker']);
@@ -121,7 +126,13 @@ export const ServicesToolbar: React.FC<ServicesToolbarProps> = ({
   onSaveCurrentView,
   onDeleteView,
   readOnly = false,
+  showSystemPorts = false,
+  systemPortsCount = 0,
+  onToggleShowSystemPorts,
 }) => {
+  const bp = useBreakpoint();
+  const isPhone = bp === 'phone';
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const [categoryOpen, setCategoryOpen] = useState(false);
@@ -251,6 +262,31 @@ export const ServicesToolbar: React.FC<ServicesToolbarProps> = ({
                 <span>Board</span>
               </button>
             </div>
+
+            {onToggleShowSystemPorts && (
+              <SystemPortsChip
+                count={systemPortsCount}
+                shown={showSystemPorts}
+                onToggle={onToggleShowSystemPorts}
+              />
+            )}
+
+            {isPhone && (
+              <button
+                type="button"
+                className={`btn-secondary btn-sm${mobileFiltersOpen ? ' is-active' : ''}`}
+                aria-expanded={mobileFiltersOpen}
+                onClick={() => setMobileFiltersOpen((v) => !v)}
+              >
+                <span>Filters</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(!isPhone || mobileFiltersOpen) && (
+          <div className={isPhone ? 'services-toolbar-row svc-filter-sheet' : 'services-toolbar-row'}>
+            <div className="services-toolbar-group">
 
             {/* Source Filter */}
             <Dropdown
@@ -645,6 +681,7 @@ export const ServicesToolbar: React.FC<ServicesToolbarProps> = ({
             )}
           </div>
         </div>
+        )}
       </div>
 
       {showSaveModal && (

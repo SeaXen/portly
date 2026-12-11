@@ -595,7 +595,20 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
             />
           )}
 
-          {activeNav === 'services' && (
+          {activeNav === 'services' && (() => {
+            const systemPortsCount = filters.filteredApps.filter(
+              (a) => a.is_system_port === true && a.is_web !== true && !a.pinned,
+            ).length;
+            const servicesApps = showSystemPorts
+              ? filters.filteredApps
+              : filters.filteredApps.filter(
+                  (a) => !(a.is_system_port === true && a.is_web !== true && !a.pinned),
+                );
+            const runInlineUnlock = async (_label: string, fn: () => void | Promise<void>) => {
+              const ok = await safeModeHook.toggleSafeMode(false, 300);
+              if (ok) await fn();
+            };
+            return (
             <div className="services-view">
               <Suspense fallback={null}>
               <ServicesToolbar
@@ -633,6 +646,11 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
                 onSaveCurrentView={handleSaveView}
                 onDeleteView={handleDeleteView}
                 readOnly={readOnly}
+                showSystemPorts={showSystemPorts}
+                systemPortsCount={systemPortsCount}
+                onToggleShowSystemPorts={() =>
+                  void handleAppearanceChange({ show_system_ports: !showSystemPorts })
+                }
               />
 
               <BulkActionBar
@@ -655,7 +673,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
               <Suspense fallback={<div className="empty-state"><div className="empty-state-desc">Loading view…</div></div>}>
                 {filters.viewType === 'table' && (
                   <TableView
-                    apps={filters.filteredApps}
+                    apps={servicesApps}
                     selectedIds={selectedIds}
                     onToggleSelect={(id) =>
                       setSelectedIds((prev) =>
@@ -664,18 +682,16 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
                     }
                     onSelectAll={() =>
                       setSelectedIds((prev) =>
-                        prev.length === filters.filteredApps.length
+                        prev.length === servicesApps.length
                           ? []
-                          : filters.filteredApps.map((a) => a.id),
+                          : servicesApps.map((a) => a.id),
                       )
                     }
                     categories={categories}
                     density={density}
                     onOpenDetail={handleOpenDetail}
                     onStartStop={handleStartStop}
-                    onUnlockAndRun={(label, fn) => {
-              safeModeHook.requestAction(label, fn);
-            }}
+                    onUnlockAndRun={(label, fn) => void runInlineUnlock(label, fn)}
                     onTogglePin={handleTogglePin}
                     onReorderApps={reorderApps}
                     onAdoptApp={handleAdoptApp}
@@ -690,7 +706,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
                 )}
                 {filters.viewType === 'grid' && (
                   <GridView
-                    apps={filters.filteredApps}
+                    apps={servicesApps}
                     onOpenDetail={handleOpenDetail}
                     categories={categories}
                     visibleFields={filters.visibleFields}
@@ -701,9 +717,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
                     safeMode={safeModeHook.safeMode}
                     onTogglePin={handleTogglePin}
                     onStartStop={handleStartStop}
-                    onUnlockAndRun={(label, fn) => {
-              safeModeHook.requestAction(label, fn);
-            }}
+                    onUnlockAndRun={(label, fn) => void runInlineUnlock(label, fn)}
                     isFiltered={filters.hasActiveFilters}
                     isLoading={initialLoading}
                     onResetFilters={filters.resetFilters}
@@ -711,7 +725,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
                 )}
                 {filters.viewType === 'list' && (
                   <ListView
-                    apps={filters.filteredApps}
+                    apps={servicesApps}
                     onOpenDetail={handleOpenDetail}
                     categories={categories}
                     density={density}
@@ -725,7 +739,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
                 )}
                 {filters.viewType === 'board' && (
                   <BoardView
-                    apps={filters.filteredApps}
+                    apps={servicesApps}
                     categories={categories}
                     onOpenDetail={handleOpenDetail}
                     onMoveAppCategory={handleMoveCategory}
@@ -743,7 +757,8 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
                 )}
               </Suspense>
             </div>
-          )}
+            );
+          })()}
 
           {activeNav === 'stacks' && (
             <Suspense fallback={<div className="empty-state"><div className="empty-state-desc">Loading stacks…</div></div>}>
