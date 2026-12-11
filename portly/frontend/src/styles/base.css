@@ -319,7 +319,13 @@ button:active:not(:disabled) {
     animation: none;
   }
 
-  button:active:not(:disabled) {
+  button:active:not(:disabled),
+  .app-tile:hover,
+  .dock-tile:hover,
+  .bento-tile:hover,
+  .dash-tile:hover,
+  .store-hero-card:hover {
     transform: none;
+    transition: none;
   }
 }

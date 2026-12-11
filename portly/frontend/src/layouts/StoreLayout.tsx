@@ -191,7 +191,7 @@ export const StoreLayout: React.FC<LayoutProps> = ({
                   <div className="store-row-text">
                     <span className="store-row-name">{g.name}</span>
                     <span className="store-row-sub mono-num">
-                      <span className={`app-tile-dot is-${status}`} aria-label={dotLabel} />
+                      <span className={`app-tile-dot is-${status}`} role="img" aria-label={dotLabel} />
                       <span>{primary.source}</span>
                       <span>·</span>
                       <span>{primary.port > 0 ? `:${primary.port}` : '—'}</span>

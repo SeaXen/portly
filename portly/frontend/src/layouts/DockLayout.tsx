@@ -101,6 +101,7 @@ const DockTileItem: React.FC<DockTileItemProps> = ({
           />
           <span
             className={`dock-dot is-${isSlow ? 'slow' : status}`}
+            role="img"
             aria-label={dotLabel}
             title={dotLabel}
           />

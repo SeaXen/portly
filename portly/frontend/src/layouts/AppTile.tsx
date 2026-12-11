@@ -76,6 +76,7 @@ export const AppTile: React.FC<AppTileProps> = ({
           <div className="app-tile-title-row">
             <span
               className={`app-tile-dot is-${isSlow ? 'slow' : status}`}
+              role="img"
               aria-label={dotLabel}
               title={dotLabel}
             />

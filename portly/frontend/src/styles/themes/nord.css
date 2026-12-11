@@ -15,11 +15,11 @@
   --border-strong: rgba(236, 239, 244, 0.20);
 
   --text: #ECEFF4;
-  --text-secondary: #D8DEE9;
-  --muted: #A9B5C9;
+  --text-secondary: #E5E9F0;
+  --muted: #C0CCE0;
 
   --accent: var(--user-accent, #88C0D0);
-  --accent-text: var(--accent);
+  --accent-text: color-mix(in srgb, var(--accent) 45%, #FFFFFF);
   --accent-solid: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 34%, transparent);
@@ -37,8 +37,8 @@
   --warning-soft: color-mix(in srgb, var(--warning) 16%, transparent);
   --warning-border: color-mix(in srgb, var(--warning) 34%, transparent);
 
-  --danger: #BF616A;
-  --danger-soft: color-mix(in srgb, var(--danger) 18%, transparent);
+  --danger: #FFCBD0;
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
   --danger-border: color-mix(in srgb, var(--danger) 36%, transparent);
 
   --hover-fill: rgba(236, 239, 244, 0.06);

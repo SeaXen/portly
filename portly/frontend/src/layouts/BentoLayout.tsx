@@ -160,6 +160,7 @@ export const BentoLayout: React.FC<LayoutProps> = ({
                 <article key={g.id} className="bento-glass bento-tile">
                   <span
                     className={`bento-tile-dot app-tile-dot is-${status}`}
+                    role="img"
                     aria-label={dotLabel}
                     title={dotLabel}
                   />

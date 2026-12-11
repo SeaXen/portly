@@ -205,6 +205,7 @@ export const DashboardLayout: React.FC<LayoutProps> = ({
                     </button>
                     <span
                       className={`dash-tile-dot app-tile-dot is-${status}`}
+                      role="img"
                       aria-label={dotLabel}
                       title={dotLabel}
                     />
