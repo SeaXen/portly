@@ -329,7 +329,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
                         <span style={{ fontWeight: 600 }}>{a.name}</span>
-                        <span className="mono-num" style={{ color: 'var(--accent)' }}>
+                        <span className="mono-num" style={{ color: 'var(--accent-text)' }}>
                           {a.port || '—'}
                         </span>
                         <span className="drawer-subtitle">{a.source}</span>

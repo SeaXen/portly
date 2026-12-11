@@ -271,7 +271,7 @@ export const AppCard: React.FC<AppCardProps> = React.memo(
             <button
               type="button"
               className={`btn-icon btn-xs is-ghost${app.pinned ? ' is-pinned' : ''}`}
-              style={app.pinned ? { color: 'var(--accent)' } : undefined}
+              style={app.pinned ? { color: 'var(--accent-text)' } : undefined}
               aria-label={app.pinned ? `Unpin ${app.name}` : `Pin ${app.name}`}
               aria-pressed={app.pinned}
               title={app.pinned ? 'Unpin' : 'Pin'}

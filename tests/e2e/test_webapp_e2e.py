@@ -29,7 +29,7 @@ def page(authenticated_context, portly_server):
     with page.expect_response(lambda r: "/api/settings" in r.url, timeout=12000):
         page.goto(portly_server, wait_until="domcontentloaded")
     # Wait for React app root and initial discovery layout
-    page.wait_for_selector(".portly-sidebar, .c068", timeout=12000)
+    page.wait_for_selector(".app-sidebar", timeout=12000)
 
     # Attach error trackers to page
     page.console_errors = console_errors
@@ -39,27 +39,46 @@ def page(authenticated_context, portly_server):
 
 
 def test_webapp_shell_and_title(page: Page):
-    """Priority 1: Web application shell loads with proper title, header, and stats."""
+    """Priority 1: Web application shell loads on Home launcher with title, TopBar telemetry, and 1-click launch vs Inspect."""
     # Verify page title
     assert page.title() == "Portly – Port & Container Dashboard"
 
-    # Verify Sidebar branding
-    brand = page.locator(".sidebar-brand")
+    # Verify Sidebar branding and default Home view
+    brand = page.locator(".sidebar-brand-btn")
     expect(brand).to_be_visible()
     expect(brand).to_contain_text("Portly")
+    expect(page.locator(".home-view")).to_be_visible()
 
-    # Verify Stats Strip is rendered and contains CPU & Memory telemetry
-    stats_strip = page.locator(".c081")
-    expect(stats_strip).to_be_visible()
-    expect(stats_strip).to_contain_text("CPU", ignore_case=True)
-    expect(stats_strip).to_contain_text(re.compile(r"Memory|RAM", re.I))
+    # Verify TopBar Telemetry Ribbon is rendered and contains CPU & RAM telemetry
+    telemetry = page.locator(".telemetry-ribbon")
+    expect(telemetry).to_be_visible()
+    expect(telemetry).to_contain_text("CPU", ignore_case=True)
+    expect(telemetry).to_contain_text(re.compile(r"Memory|RAM", re.I))
+
+    # Verify 1-click launch anchor vs Inspect action on seeded Home app card
+    launch_link = page.locator('.home-view a.app-card-launch:has-text("E2E Seed App")')
+    expect(launch_link).to_be_visible()
+    expect(launch_link).to_have_attribute("href", re.compile(r"^http://127\.0\.0\.1:59999/?$"))
+    expect(launch_link).to_have_attribute("target", "_blank")
+
+    inspect_btn = page.locator('.home-view button[aria-label="Inspect E2E Seed App"]')
+    expect(inspect_btn).to_be_visible()
+    inspect_btn.click()
+    drawer = page.locator(".drawer-panel--inspector")
+    expect(drawer).to_be_visible(timeout=5000)
+    expect(drawer).to_contain_text("E2E Seed App")
+    drawer.locator('button[aria-label="Close inspector"]').click()
+    expect(drawer).not_to_be_visible()
 
     # Verify no unhandled JavaScript runtime crashes
     assert len(page.page_errors) == 0, f"Page errors: {page.page_errors}"
 
 
 def test_view_switching(page: Page):
-    """Test switching across views: Table, Grid, List, and Board."""
+    """Test switching across Services views: Table, Grid, List, and Board."""
+    page.locator('button.sidebar-nav-item:has-text("Services")').click()
+    expect(page.locator(".services-view")).to_be_visible()
+
     table_btn = page.locator('button[aria-label="Table"]')
     grid_btn = page.locator('button[aria-label="Grid"]')
     list_btn = page.locator('button[aria-label="List"]')
@@ -67,60 +86,71 @@ def test_view_switching(page: Page):
 
     expect(table_btn).to_be_visible()
     expect(grid_btn).to_be_visible()
+    expect(table_btn).to_have_class(re.compile(r"\bis-active\b"))
 
     # Switch to Grid view
     grid_btn.click()
-    page.wait_for_timeout(300)
-    expect(grid_btn).to_have_class(re.compile(r"\bc094\b"))
+    expect(grid_btn).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".services-grid")).to_be_visible()
 
     # Switch to List view
     list_btn.click()
-    page.wait_for_timeout(300)
-    expect(list_btn).to_have_class(re.compile(r"\bc094\b"))
+    expect(list_btn).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".services-list")).to_be_visible()
 
     # Switch to Board view
-    board_btn.click(force=True)
-    page.wait_for_timeout(300)
-    expect(board_btn).to_have_class(re.compile(r"\bc094\b"))
+    board_btn.click()
+    expect(board_btn).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".services-board")).to_be_visible()
 
     # Switch back to Table view
     table_btn.click()
-    page.wait_for_timeout(300)
-    expect(table_btn).to_have_class(re.compile(r"\bc094\b"))
+    expect(table_btn).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".services-table-wrap")).to_be_visible()
 
 
 def test_sidebar_navigation(page: Page):
-    """Test navigating through Sidebar pages: Overview, Conflicts, History, Ports."""
-    overview_nav = page.locator('button.sidebar-nav-btn:has-text("Overview")')
-    conflicts_nav = page.locator('button.sidebar-nav-btn:has-text("Conflicts")')
-    history_nav = page.locator('button.sidebar-nav-btn:has-text("History")')
-    ports_nav = page.locator('button.sidebar-nav-btn:has-text("Ports")')
+    """Test navigating through all 5 Sidebar pages: Home, Services, Stacks, Conflicts, Activity."""
+    home_nav = page.locator('button.sidebar-nav-item:has-text("Home")')
+    services_nav = page.locator('button.sidebar-nav-item:has-text("Services")')
+    stacks_nav = page.locator('button.sidebar-nav-item:has-text("Stacks")')
+    conflicts_nav = page.locator('button.sidebar-nav-item:has-text("Conflicts")')
+    activity_nav = page.locator('button.sidebar-nav-item:has-text("Activity")')
 
-    # Navigate to Overview
-    overview_nav.click()
-    page.wait_for_timeout(400)
-    expect(overview_nav).to_have_class(re.compile(r"\bactive\b"))
+    # Home is active by default
+    expect(home_nav).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".home-view")).to_be_visible()
+
+    # Navigate to Services
+    services_nav.click()
+    expect(services_nav).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".services-view")).to_be_visible()
+
+    # Navigate to Stacks
+    stacks_nav.click()
+    expect(stacks_nav).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".stacks-layout")).to_be_visible()
 
     # Navigate to Conflicts
     conflicts_nav.click()
-    page.wait_for_timeout(400)
-    expect(conflicts_nav).to_have_class(re.compile(r"\bactive\b"))
+    expect(conflicts_nav).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".conflicts-layout")).to_be_visible()
 
-    # Navigate to History
-    history_nav.click()
-    page.wait_for_timeout(400)
-    expect(history_nav).to_have_class(re.compile(r"\bactive\b"))
+    # Navigate to Activity
+    activity_nav.click()
+    expect(activity_nav).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".activity-view")).to_be_visible()
 
-    # Return to Ports
-    ports_nav.click()
-    page.wait_for_timeout(400)
-    expect(ports_nav).to_have_class(re.compile(r"\bactive\b"))
+    # Return to Home
+    home_nav.click()
+    expect(home_nav).to_have_class(re.compile(r"\bis-active\b"))
+    expect(page.locator(".home-view")).to_be_visible()
 
 
 def test_system_telemetry_drawer(page: Page):
-    """Test opening the System Telemetry Drawer from Stats Strip."""
-    cpu_card = page.locator('.c082, .c088').first
-    cpu_card.click()
+    """Test opening the System Telemetry Drawer from TopBar telemetry ribbon."""
+    telemetry_btn = page.locator(".telemetry-ribbon").first
+    telemetry_btn.click()
 
     # Drawer panel should be visible
     drawer = page.locator('.drawer-panel')
@@ -137,8 +167,8 @@ def test_system_telemetry_drawer(page: Page):
 
 
 def test_customize_settings_drawer(page: Page):
-    """Test opening the Customize layout and settings drawer."""
-    customize_btn = page.locator('button[aria-label="Customize layout"]')
+    """Test opening the Customize layout and settings drawer from Sidebar footer."""
+    customize_btn = page.locator('button.sidebar-user-btn:has-text("Settings")')
     expect(customize_btn).to_be_visible()
     customize_btn.click()
 
@@ -154,17 +184,25 @@ def test_customize_settings_drawer(page: Page):
 
 
 def test_theme_toggle(page: Page):
-    """Test switching between dark and light themes."""
-    theme_btn = page.locator('button[aria-label="Toggle theme"]')
+    """Test cycling across dark, light, oled, and system themes."""
+    theme_btn = page.locator('button[aria-label="Cycle theme"]')
     expect(theme_btn).to_be_visible()
 
-    # Initial theme is dark
-    theme_btn.click()
-    page.wait_for_timeout(300)
+    html_el = page.locator("html")
+    expect(html_el).to_have_attribute("data-theme", "dark")
 
-    # Toggle back to dark
+    # Cycle to light
     theme_btn.click()
-    page.wait_for_timeout(300)
+    expect(html_el).to_have_attribute("data-theme", "light")
+
+    # Cycle to oled
+    theme_btn.click()
+    expect(html_el).to_have_attribute("data-theme", "oled")
+
+    # Cycle through system -> back to dark
+    theme_btn.click()
+    theme_btn.click()
+    expect(html_el).to_have_attribute("data-theme", "dark")
 
 
 def test_keyboard_shortcuts_and_command_palette(page: Page):
@@ -191,13 +229,13 @@ def test_keyboard_shortcuts_and_command_palette(page: Page):
 
 
 def test_add_app_modal_flow(page: Page):
-    """Test opening the Add App modal and verifying port availability check."""
+    """Test opening the Add App modal and verifying form fields."""
     add_btn = page.locator('button:has-text("Add App")')
     expect(add_btn).to_be_visible()
     add_btn.click()
 
     # Modal opens
-    modal = page.locator('.modal-content:has-text("Add custom app")')
+    modal = page.locator('.modal-content:has-text("Add Custom App")')
     expect(modal).to_be_visible(timeout=5000)
 
     # Verify input fields exist

@@ -19,8 +19,9 @@ export default [
     rules: {
       ...js.configs.recommended.rules,
       ...tsPlugin.configs.recommended.rules,
-      // TypeScript (not ESLint) resolves types, and noUnusedLocals/Parameters are on in tsconfig.
+      // TypeScript (not ESLint) resolves types and function overloads, and noUnusedLocals/Parameters are on in tsconfig.
       'no-undef': 'off',
+      'no-redeclare': 'off',
       'no-unused-vars': 'off',
       'no-empty': 'off',
       '@typescript-eslint/no-unused-vars': [

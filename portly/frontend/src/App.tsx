@@ -429,7 +429,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
         selectedCategory={filters.categoryFilter || null}
         onSelectCategory={(catId) => {
           filters.setCategoryFilter(catId || '');
-          if (activeNav !== 'home' && activeNav !== 'services') {
+          if (catId && activeNav !== 'home' && activeNav !== 'services') {
             setActiveNav('services');
           }
         }}

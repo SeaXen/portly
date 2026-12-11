@@ -451,7 +451,7 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
                       <div>
                         <div>
                           <strong>{h.name}</strong>{' '}
-                          <span className="mono-num" style={{ color: 'var(--accent)' }}>
+                          <span className="mono-num" style={{ color: 'var(--accent-text)' }}>
                             :{h.port}
                           </span>
                         </div>

@@ -488,6 +488,56 @@ def test_favicon_executor_is_bounded_and_does_not_block_default_loop(tmp_path, m
     asyncio.run(_run())
 
 
+def test_favicon_async_client_disconnect_does_not_cancel_shared_probe(tmp_path, monkeypatch):
+    icons_dir = str(tmp_path / "icons_shield")
+    probe_calls = 0
+    probe_lock = threading.Lock()
+    pool_blocker = threading.Event()
+    workers_busy = threading.Barrier(5, timeout=2.0)
+
+    def slow_fetch(url, **kwargs):
+        nonlocal probe_calls
+        with probe_lock:
+            probe_calls += 1
+        return PNG_1X1, "image/png"
+
+    monkeypatch.setattr(favicon_module, "fetch_favicon_from_url", slow_fetch)
+    monkeypatch.setattr(favicon_module, "_probe_page_for_icon", lambda *a, **kw: None)
+
+    executor = favicon_module.get_favicon_executor()
+
+    def occupy_worker():
+        workers_busy.wait()
+        pool_blocker.wait(timeout=3.0)
+
+    async def _run():
+        occupiers = [executor.submit(occupy_worker) for _ in range(4)]
+        try:
+            # Ensure all 4 workers are occupied so the shared probe future is queued (cancellable)
+            await asyncio.to_thread(workers_busy.wait)
+
+            app_obj = {"id": "custom:shield-test", "name": "Shield", "host": "127.0.0.1", "port": 18200}
+            task_a = asyncio.create_task(favicon_module.fetch_or_generate_app_icon_async(app_obj, icons_dir))
+            task_b = asyncio.create_task(favicon_module.fetch_or_generate_app_icon_async(app_obj, icons_dir))
+            await asyncio.sleep(0.05)
+
+            # Simulate client A disconnecting while client B still waits on the shared probe
+            task_a.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task_a
+
+            pool_blocker.set()
+            res_b = await asyncio.wait_for(task_b, timeout=3.0)
+            assert res_b == (PNG_1X1, "image/png")
+            assert probe_calls == 1
+        finally:
+            pool_blocker.set()
+            for f in occupiers:
+                f.result(timeout=3.0)
+
+    asyncio.run(_run())
+
+
 # ---------------------------------------------------------------------------
 # 5. Task 6 carry-over cleanups in app.py
 # ---------------------------------------------------------------------------

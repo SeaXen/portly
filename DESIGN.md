@@ -1,241 +1,189 @@
 ---
-name: Portly
-description: High-performance, self-hosted port discovery and live telemetry dashboard
+name: Portly Studio
+description: High-performance, self-hosted port discovery, service launcher, and live telemetry dashboard
 colors:
-  primary: "#8C9EFF"
-  primary-deep: "#6875DF"
-  accent-teal: "#5EEAD4"
-  accent-coral: "#FF8A8A"
-  accent-amber: "#FBBF77"
+  primary: "#7C93FF"
+  primary-hover: "color-mix(in srgb, var(--accent) 88%, #FFFFFF)"
+  accent-teal: "#34D399"
+  accent-amber: "#F5B041"
+  accent-coral: "#F87171"
   accent-rose: "#F5A3D0"
   accent-lime: "#B6E36B"
-  neutral-bg: "#0A0B0F"
-  surface-1: "#101218"
-  surface-2: "#151821"
-  surface-3: "#1C2030"
-  border: "rgba(255, 255, 255, 0.07)"
-  border-subtle: "rgba(255, 255, 255, 0.04)"
-  text-primary: "#ECEEF3"
-  text-muted: "#8D95A5"
-  light-bg: "#F8FAFC"
+  neutral-bg: "#090A0E"
+  surface-rail: "#0E1016"
+  surface-1: "#12151E"
+  surface-2: "#181C28"
+  surface-3: "#212738"
+  surface-terminal: "#07090D"
+  border: "rgba(255, 255, 255, 0.08)"
+  border-subtle: "rgba(255, 255, 255, 0.05)"
+  border-strong: "rgba(255, 255, 255, 0.15)"
+  text-primary: "#F1F3F7"
+  text-secondary: "#B8C0D0"
+  text-muted: "#8892A6"
+  light-bg: "#F6F7F9"
+  light-surface-rail: "#EFEFF2"
   light-surface-1: "#FFFFFF"
-  light-surface-2: "#F1F5F9"
-  light-surface-3: "#E2E8F0"
-  light-text: "#0F172A"
-  light-muted: "#475569"
-  light-accent: "#4F63D2"
-  light-accent-deep: "#3B4EC0"
-  light-success: "#0F766E"
-  light-warning: "#B45309"
+  light-surface-2: "#F1F3F6"
+  light-surface-3: "#E4E8F0"
+  light-text: "#111827"
+  light-text-secondary: "#374151"
+  light-muted: "#556072"
+  light-accent-base: "#4355DB"
+  light-success: "#0B6B4A"
+  light-warning: "#8F3F07"
   light-danger: "#B91C1C"
+  oled-bg: "#000000"
+  oled-surface-rail: "#06070A"
+  oled-surface-1: "#0B0C10"
+  oled-surface-2: "#12141B"
+  oled-surface-3: "#1B1E28"
 typography:
-  display:
-    fontFamily: "Inter, system-ui, -apple-system, sans-serif"
-    fontSize: "1.5rem"
-    fontWeight: 600
-    lineHeight: 1.2
-    letterSpacing: "-0.02em"
-  headline:
-    fontFamily: "Inter, system-ui, -apple-system, sans-serif"
-    fontSize: "1.125rem"
-    fontWeight: 600
-    lineHeight: 1.3
-    letterSpacing: "-0.01em"
   title:
-    fontFamily: "Inter, system-ui, -apple-system, sans-serif"
-    fontSize: "0.9375rem"
+    fontFamily: "Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "20px"
+    fontWeight: 600
+    lineHeight: 1.25
+    letterSpacing: "-0.02em"
+  section:
+    fontFamily: "Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "15px"
+    fontWeight: 600
+    lineHeight: 1.35
+    letterSpacing: "-0.01em"
+  card:
+    fontFamily: "Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "14.5px"
     fontWeight: 600
     lineHeight: 1.35
   body:
-    fontFamily: "Inter, system-ui, -apple-system, sans-serif"
-    fontSize: "0.84375rem"
+    fontFamily: "Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "13.5px"
     fontWeight: 400
-    lineHeight: 1.45
-  label:
-    fontFamily: "'JetBrains Mono', monospace"
-    fontSize: "0.78125rem"
+    lineHeight: 1.5
+  meta:
+    fontFamily: "Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "12.5px"
     fontWeight: 500
-    lineHeight: 1.2
-    letterSpacing: "0.02em"
+  mono:
+    fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
+    fontSize: "12.5px"
+    fontWeight: 500
 rounded:
-  sm: "6px"
-  md: "9px"
-  lg: "14px"
-  full: "9999px"
+  control: "8px"
+  card: "12px"
+  overlay: "14px"
+  pill: "9999px"
 spacing:
+  unit: "8px"
   xs: "4px"
   sm: "8px"
   md: "12px"
   lg: "16px"
   xl: "24px"
-components:
-  button-primary:
-    backgroundColor: "{colors.primary}"
-    textColor: "{colors.neutral-bg}"
-    rounded: "{rounded.md}"
-    padding: "7px 14px"
-  button-primary-hover:
-    backgroundColor: "{colors.primary-deep}"
-  button-secondary:
-    backgroundColor: "{colors.surface-2}"
-    textColor: "{colors.text-primary}"
-    rounded: "{rounded.md}"
-    padding: "7px 12px"
-  card:
-    backgroundColor: "{colors.surface-2}"
-    textColor: "{colors.text-primary}"
-    rounded: "{rounded.lg}"
-    padding: "16px 16px"
-  input:
-    backgroundColor: "{colors.surface-1}"
-    textColor: "{colors.text-primary}"
-    rounded: "{rounded.sm}"
-    padding: "8px 12px"
+layout:
+  sidebarWidth: "220px"
+  sidebarCollapsedWidth: "60px"
+  topbarHeight: "56px"
+  inspectorDrawerWidth: "620px"
+  drawerWidth: "480px"
+  controlHeight: "34px"
 ---
 
-# Design System: Portly
+# Design System: Portly Studio v2
 
 ## Overview
 
-**Creative North Star: "The Obsidian Harbor"**
+**Creative North Star: "Portly Studio — Fast Launcher + Precision Telemetry"**
 
-Portly is an industrial, precision-engineered observatory for local networks, containers, and background services. Built for operators who inspect dozens of concurrent workloads, its aesthetic rejects both the flat sterility of generic admin templates and the noisy neon oversaturation of hobbyist dashboards. Like the flight deck or shipping harbor control tower at night, the interface stays calm, deep, and dark, using light with surgical intention to communicate status, bandwidth flow, and system pressure.
+Portly Studio v2 pairs a clean, homepage-first service launcher (`HomeView`) with an industrial, high-density operations workspace (`Services`, `Stacks`, `Conflicts`, `Activity`) and a 5-tab slide-over `AppDetailDrawer`. Built for self-hosters and operators running local services and containers, it opens directly onto pinned favorites and categorized web-app cards with 1-click launch, while surfacing live CPU/RAM/Disk/Port telemetry in a single 56px top bar and conditional attention alerts only when something needs action.
 
-Surfaces exist on a disciplined three-tier tonal scale: deep void black (`#0A0B0F`) for global canvases, midnight stone (`#101218`) for sidebar docks and toolbars, and elevated obsidian (`#151821`) for cards, dialog panels, and table rows. Accent colors are sparse and semantic: Periwinkle Harbor (`#8C9EFF`) anchors focus and primary actions, Seafoam Teal (`#5EEAD4`) signals verified healthy uptime, while Coral Red (`#FF8A8A`) and Amber Gold (`#FBBF77`) flag collisions and resource bottlenecks. A daylight variant (`light`) and a pure-black variant (`oled`) ship alongside the default dark theme; they remap the same semantic tokens rather than inventing a second visual language.
+Styles are authored in a clean 6-layer semantic architecture (`tokens.css` → `base.css` → `shell.css` → `components.css` → `views.css` → `overlays.css`) with zero external CDNs (vendored `Inter` and `JetBrains Mono` `.woff2` fonts), zero utility hash classes, and zero priority overrides.
 
-**Key Characteristics:**
-- Un-wrapping horizontal telemetry strips with live 60-point inline vector sparklines.
-- Dual-font typography hierarchy: humanistic sans (`Inter`) for controls and metadata; tabular monospaced figures (`JetBrains Mono`) for network sockets, ports, and metrics.
-- High-contrast, tactile micro-interactions with visible focus rings (`#8C9EFF`) and restrained transition timings (120–180ms).
-- Intentional density: Compact for high-volume sysadmin auditing, Comfy for glanceable wallboard displays.
+## Themes & Color Tokens
 
-## Colors
+Three curated themes remap the exact same semantic CSS custom properties in `portly/frontend/src/styles/tokens.css`, plus a `system` mode that tracks `(prefers-color-scheme: dark)`. WCAG 2.1 AA contrast is verified across Dark and Light themes via `portly/frontend/scripts/axe-audit.mjs` (0 serious/critical violations).
 
-The palette is tuned for prolonged dark-room monitoring with zero eye strain. WCAG 2.1 AA text contrast is verified in dark and light themes by the axe audit (`portly/frontend/scripts/axe-audit.mjs`, serious/critical violations = 0 across all views).
+### 1. Obsidian Dark (`[data-theme="dark"]`, Default)
+- **Canvas & Surfaces**: Void canvas `--bg: #090A0E`, rail `--surface-rail: #0E1016`, cards `--surface-1: #12151E`, elevated `--surface-2: #181C28`, hover/controls `--surface-3: #212738`, terminal/code `--surface-terminal: #07090D`.
+- **Ink**: Primary `--text: #F1F3F7`, secondary `--text-secondary: #B8C0D0`, muted `--muted: #8892A6`.
+- **Accent & Semantic**: `--accent: var(--user-accent, #7C93FF)` (`--on-accent: #090A0E`), `--success: #34D399`, `--warning: #F5B041`, `--danger: #F87171`.
+- **Borders**: `--border: rgba(255, 255, 255, 0.08)`, `--border-subtle: rgba(255, 255, 255, 0.05)`, `--border-strong: rgba(255, 255, 255, 0.15)`.
 
-### Primary
-- **Periwinkle Harbor** (`#8C9EFF`): Used for primary action buttons, active tab indicators, selected item checkboxes, and command palette focus boundaries. Renders with high clarity against dark slate backdrops.
-- **Deep Periwinkle** (`#6875DF`): Hover and pressed state for primary action controls.
+### 2. Daylight Paper (`[data-theme="light"]`)
+- **Canvas & Surfaces**: Paper canvas `--bg: #F6F7F9`, rail `--surface-rail: #EFEFF2`, cards `--surface-1: #FFFFFF`, secondary `--surface-2: #F1F3F6`, controls `--surface-3: #E4E8F0`, terminal/code `--surface-terminal: #F3F5F8`.
+- **Ink**: Primary `--text: #111827`, secondary `--text-secondary: #374151`, muted `--muted: #556072`.
+- **Auto-Contrast Accent**: `--accent: color-mix(in srgb, var(--user-accent, #4355DB) 72%, #0F172A)` (`--on-accent: #FFFFFF`), paired with `--accent-text` (`70%` mix with `#000000`) and `--accent-solid` (`82%` mix with `#000000`) so foreground links, active tabs/pills, and primary buttons preserve >= 4.5:1 WCAG AA contrast on white and tinted surfaces.
+- **Semantic**: Deepened daylight status tones `--success: #0B6B4A`, `--warning: #8F3F07`, `--danger: #B91C1C`.
 
-### Secondary
-- **Seafoam Teal** (`#5EEAD4`): Healthy container and socket status dots, positive health check latency sparklines, and database category tags.
+### 3. Pure OLED (`[data-theme="oled"]`)
+- **Canvas & Surfaces**: True black `--bg: #000000`, rail `--surface-rail: #06070A`, cards `--surface-1: #0B0C10`, elevated `--surface-2: #12141B`, hover `--surface-3: #1B1E28`, terminal/code `--surface-terminal: #000000`.
+- **Borders & Ink**: Stronger crisp hairlines (`--border: rgba(255, 255, 255, 0.12)`, `--border-strong: rgba(255, 255, 255, 0.22)`), `--text: #F5F7FA`, `--muted: #8A94A8`, `--on-accent: #000000`.
 
-### Tertiary
-- **Amber Warning** (`#FBBF77`): Degraded health, resource thresholds above 80%, and monitoring service identifiers.
-- **Coral Danger** (`#FF8A8A`): Port collisions, stopped containers, critical CPU/RAM saturation (>90%), and destructive confirmation dialogs.
-- **Orchid Pink** (`#F5A3D0`): Automation workflows, cron jobs, and background workers.
-- **Lime Spring** (`#B6E36B`): Core host infrastructure, proxy gateways, and network daemon categories.
-
-### Neutral
-- **Void Canvas** (`#0A0B0F`): Main application backdrop and global window fill.
-- **Surface Dock** (`#101218`): Sidebar navigation panel, command palette interior, and dropdown menus.
-- **Surface Card** (`#151821`): Table rows, grid tiles, kanban cards, and modal dialog surfaces.
-- **Surface Hover** (`#1C2030`): Active row hover, segmented control backings, and pressed button states.
-- **Crisp Text** (`#ECEEF3`): Primary headings, port numbers, and high-priority data points.
-- **Muted Slate** (`#8D95A5`): Secondary descriptions, socket protocols, timestamps, and column header labels.
-- **Hairline Border** (`rgba(255, 255, 255, 0.07)`): Single-pixel card and divider boundaries.
-
-### Light Theme
-The light variant keeps the same roles with daylight values: Harbor Mist (`#F8FAFC`) canvas, white docks and cards, Slate Ink (`#0F172A`) text, and a deepened indigo accent (`#4F63D2`) because periwinkle fails contrast on white. Semantic status colors deepen to `#0F766E` (success), `#B45309` (warning), `#B91C1C` (danger). Badge text on accent tints uses `#3B4EC0`. The light accent is fixed: user accent customization applies to dark/oled only. Category-colored text (`.cat-text`) darkens any user-picked category color via `color-mix(in srgb, var(--cat-color) 50%, #000)` so it stays ≥4.5:1 on the pale badge tint. `color-scheme` flips with the theme so native checkboxes, scrollbars, and form controls follow.
-
-### Named Rules
-**The Single-Voice Accent Rule.** Primary periwinkle (`#8C9EFF`) is reserved strictly for interactive state and primary affordances. It covers ≤5% of screen area at rest.
-**The Status Sovereignty Rule.** Semantic colors (Teal, Amber, Coral) are never used for arbitrary aesthetic decoration. A red dot must always denote a dead process or port collision.
-**The Semantic Token Rule.** Component text uses `var(--text)`, `var(--muted)`, `var(--accent)`, and the status tokens — never hard-coded palette hexes — so every theme remaps it correctly. Inline hex colors are a defect unless caught by a theme override.
+### Named Color Rules
+- **The User-Accent Rule**: Custom accents set `--user-accent` on `:root`; never overwrite `--accent` inline so Light theme's `color-mix()` contrast guard always runs. `CustomizeDrawer` displays a live WCAG contrast ratio badge (`AA Pass` vs `Large / Border`) next to the swatches.
+- **The Status Sovereignty Rule**: Teal (`--success`), Amber (`--warning`), and Coral (`--danger`) are reserved strictly for live health, degraded/TLS warnings, and down/conflict states.
+- **The Theme-Aware Browser Surface Rule**: Each theme sets `color-scheme`, custom scrollbar thumbs, `::selection`, and `caret-color` via semantic tokens.
 
 ## Typography
 
-**Display Font:** Inter, -apple-system, system-ui, sans-serif
-**Body Font:** Inter, -apple-system, system-ui, sans-serif
-**Label/Mono Font:** JetBrains Mono, SF Mono, Consolas, monospace
+- **UI Sans (`--font-ui`)**: `'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif` (preloaded vendored `.woff2`).
+- **Monospace (`--font-mono`)**: `'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace` (preloaded vendored `.woff2`).
+- **Scale**: Title `20px` (600, `-0.02em`), Section `15px` (600, `-0.01em`), Card `14.5px` (600), Body `13.5px` (400, line-height `1.5`), Meta `12.5px`, Badge `12px`, Micro `11px`.
+- **The Tabular Number Rule**: `.mono-num` and telemetry readouts enforce `font-variant-numeric: tabular-nums` for jitter-free SSE updates on ports, PIDs, CPU %, RAM MB, and uptime.
 
-**Character:** Balanced modern humanistic clarity paired with rigid tabular technical monospacing for ports, IP addresses, and byte statistics.
+## App Shell & Spatial Architecture
 
-### Hierarchy
-- **Display** (600, 24px / 1.5rem, line-height 1.2, letter-spacing -0.02em): Modal titles, main dashboard greeting, and hardware drawer headers.
-- **Headline** (600, 18px / 1.125rem, line-height 1.3, letter-spacing -0.01em): Category headers, drawer titles, and confirmation dialog headings.
-- **Title** (600, 15px / 0.9375rem, line-height 1.35): App card names, table row primary labels, and command palette search items.
-- **Body** (400, 13.5px / 0.84375rem, line-height 1.45): Secondary descriptions, process command lines, drawer telemetry subtexts.
-- **Label / Monospace** (500, 12.5px / 0.78125rem, letter-spacing 0.02em): Port tags (`:5533`), PID indicators, IP bind addresses (`0.0.0.0`), and bandwidth sparkline values with `tabular-nums`.
+### Collapsible Sidebar Rail (`.app-sidebar`)
+- **Width**: `220px` expanded (`--sidebar-width`), `60px` icon rail collapsed (`--sidebar-collapsed-width`), and slide-over drawer at `<= 720px`.
+- **5 Primary Destinations**: `Home` (default launcher), `Services` (Table/Grid/List/Board ops), `Stacks` (Compose YAML editor & lifecycle), `Conflicts` (collisions & port reservation registry), and `Activity` (live change log).
+- **Categories & Persistent Footer**: Collapsible category list with a single `+` create button and hover edit/delete icons; persistent footer holding the `Safe Mode` status pill/toggle (with auto-relock timer), `Settings` (`CustomizeDrawer`), and `Users` (`UserManagementDrawer`, admin-only).
 
-### Named Rules
-**The Tabular Number Rule.** All numerical readouts (CPU %, RAM MB, port numbers, latency ms) strictly enforce `font-variant-numeric: tabular-nums` to guarantee jitter-free rendering during real-time streaming updates.
-**The No-Kicker Rule.** Section titles and cards never display uppercase micro-eyebrows or kickers above headings. Headings communicate context directly.
+### 56px Sticky TopBar (`.app-topbar`)
+- **Left**: Mobile menu toggle (`<= 720px`), current section `<h1>` title, and pulsing live SSE badge (`Live · Xs` or `Reconnecting`).
+- **Center**: `⌘K` Command Palette trigger (`.topbar-search-trigger`) opening instant app launch, view switching, and quick actions.
+- **Right**:
+  - **Inline Telemetry Ribbon** (`.telemetry-ribbon`): Single-line pill displaying `CPU · RAM · Disk · Up` (responsive trimming of Disk `<= 1200px` and RAM `<= 1024px`, hidden `<= 720px` where System Drawer remains accessible). Clicking opens `SystemDrawer`.
+  - **Utility Controls**: 4-mode theme cycler (`dark` / `light` / `oled` / `system`), Kiosk mode toggle (`Shift+K`), Rescan button, Export/Backup dropdown (CSV, Markdown, JSON backup, Restore), Sign Out, and primary `+ Add App` button.
 
-## Layout
+## Primary Views & Interaction Model
 
-The spatial model uses an 8px modular baseline (`--space: 8px`) across all views.
-- **Sidebar Navigation**: Fixed 220px dock (collapsible to 60px icon strip on compact screens).
-- **One-Row Stats Strip**: A single horizontal flex container (`.c081`) with `flex-wrap: nowrap` and `overflow-x: auto`. Segments display real-time SVG sparklines alongside telemetry without wrapping. Below 900px it reflows to a 3×2 grid (D-6) so values stay legible.
-- **Single-Row Toolbar**: Filter chips, view mode switches (Table, Grid, List, Board), density toggles, and sorting options sit on one bar with horizontal scroll overflow; control groups may wrap to a second row at narrow widths.
-- **Viewports**:
-  - Desktop (>1024px): Full multi-column table and responsive kanban grid.
-  - Tablet (768px–1023px): Flexible 2-3 column tile grid, responsive table horizontal scrolling with frozen port columns.
-  - Mobile (<768px): Sidebar collapses to a top icon rail, rows keep ≥44px click areas (name buttons get a 24px floor on coarse pointers), full-width cards. The footer status line wraps; the stats strip and tab bar never push the document wider than the viewport.
+### Home Launcher (`HomeView` + `AppCard`)
+- **Conditional Attention Banner** (`.attention-banner`): Appears only when Docker is unreachable, port conflicts exist, TLS certs are expired/expiring (`<= 30d`), or a pinned service is down — with direct 1-click remediation buttons (`Fix conflicts`, `Fix TLS`, `Inspect <name>`, `Check Stacks`).
+- **Quick Filter Bar**: Pill chips (`All`, `Running`, `Docker`, `Host`, `Custom`), `Comfy`/`Compact` density toggle, and shortcut to `Services view`.
+- **Pinned & Category Grids**: Collapsible `Pinned` favorites grid (`.home-pinned-grid`) followed by category sections (`.home-card-grid`) supporting HTML5 drag-and-drop card reordering (`reorderApps`) and cross-category moves.
+- **1-Click Launch vs Inspect**: Every `.app-card` separates the primary launch link (`<a class="app-card-launch">` opening HTTP/HTTPS services in a new tab) from the dedicated `Inspect` action button (`.btn-icon`, opening `AppDetailDrawer`), keeping card containers free of `role="button"` so nested buttons and links remain valid HTML and keyboard-accessible.
 
-## Elevation & Depth
+### Services Workspace (`ServicesToolbar`, `TableView`, `GridView`, `ListView`, `BoardView`, `BulkActionBar`)
+- **ServicesToolbar**: Segmented view switcher (`Table`, `Grid`, `List`, `Board`), dropdown filters (`Source`, `Status`, `Category`, `Tag`), `Sort`, `Group`, `Views` (default presets + custom saved views), `Show Hidden` chip, Density toggle, and `Customize` columns button.
+- **TableView**: Sticky header grid with multi-select checkboxes, drag-reorder handle, 1-click launch name, port, source + TLS badge, category pill, bind address, status pill, live `TableMetricsCells` (via `useTelemetry()`), and row actions (`Open ↗`, `Pin`, `Start/Stop` with inline Safe Mode unlock, `Logs`, `Adopt`, `Details`).
+- **GridView / ListView / BoardView**: Uniform grouped card/row/kanban views; `BoardView` supports drag-and-drop category columns and inline `+ Category`.
 
-Portly employs clean tonal layering combined with crisp hairlines (`rgba(255, 255, 255, 0.07)`). Heavy diffuse drop shadows are rejected in favor of razor-sharp depth separation.
+### 5-Tab Slide-Over Inspector Drawer (`AppDetailDrawer`)
+- **Dimensions**: `620px` right-anchored slide-over (`--drawer-width: 620px`), `100vw` at `<= 720px`.
+- **Persistent Header**: App icon with refresh-favicon action, source badge, status pill, `Open ↗`, `Pin/Unpin`, `Start`/`Stop`/`Restart`/`Update` controls (with inline `Unlock Safe Mode (5m) & Proceed` banner when Safe Mode is active), and `Close inspector`.
+- **5 Tabs**:
+  1. **Overview** (`OverviewTab`): Live CPU/RAM stat cards with observed-sample SVG sparklines (no fabricated history), Host/Container metadata, Compose stack controls, container image update check/apply, masked environment variables (with `ConfirmDialog` reveal), and host process `Adopt` action.
+  2. **Logs & Terminal** (`LogsTerminalTab`): Streaming log tail with substring/regex (`.*`) filter, `ALL`/`INFO`/`WARN`/`ERROR` severity tabs, `Follow` switch, `Wrap`, `Copy All`, `Download`, `Clear`, auto-scroll resume pill, and `Container Exec Console` for Docker.
+  3. **Network & Ports** (`NetworkPortsTab`): Port & bind editor (`127.0.0.1` vs `0.0.0.0`) with 250ms debounced collision check, `Suggest free port`, Docker snapshot rollback, multi-port remapper, unified `Public / Tunnel URL` (`url_override`), live `TLS / SSL Certificate` inspector, and `Reverse Proxy Generator` (`Caddy`, `Nginx`, `Traefik`, `Labels`, `Cloudflared`).
+  4. **Settings** (`SettingsTab`): Display name, category, icon override, tags, runbook notes, custom app runtime/health/env configuration, and `Delete Custom App` (`ConfirmDialog`).
+  5. **History** (`HistoryTab`): Health probe results and service audit timeline.
 
-### Shadow Vocabulary
-- **Elevated Card Rest**: `box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4)` — base table rows and grid tiles.
-- **Hover Lift**: `box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(140, 158, 255, 0.3)` — interactive hover on cards and actionable items.
-- **Modal Backdrop / Dialog**: `box-shadow: 0 20px 48px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.1)` — modal content windows and command palette overlays.
+## Overlays, Motion & Accessibility
 
-### Named Rules
-**The Boundary Hairline Rule.** Deep black overlays always feature an interior 1px semi-transparent border (`inset 0 1px 0 rgba(255, 255, 255, 0.08)`) simulating an illuminated edge.
-
-## Shapes
-
-- **Controls & Buttons**: 9px border radius (`--radius-control: 9px`). Compact, crisp, easily targeted.
-- **Cards & Containers**: 14px border radius (`--radius-card: 14px`). Softened corners framing rich telemetry.
-- **Status Pills & Chips**: Full capsule radius (`9999px`) with 4px internal padding.
-- **Borders**: 1px solid `rgba(255, 255, 255, 0.07)` on dark mode; `rgba(0, 0, 0, 0.08)` on light mode.
-
-## Components
-
-### Buttons
-- **Shape:** 9px border radius (`--radius-control`).
-- **Primary Hero Button:** Background `#8C9EFF`, text `#0A0B0F`, font-weight 600, padding `7px 14px`. Hover shifts to `#6875DF`. In the light theme the fill is `#4F63D2` with white text (dark text fails contrast on the deeper fill).
-- **Secondary Ghost Button:** Background `rgba(255, 255, 255, 0.04)`, text `#ECEEF3`, border `1px solid rgba(255, 255, 255, 0.08)`, padding `7px 12px`. Hover shifts to `rgba(255, 255, 255, 0.08)`.
-- **Icon Actions:** 28px x 28px square buttons (`.row-action-btn`) with inline SVG iconography, stroke width 2px.
-
-### Rows & Cards: Interaction Model
-Table rows, grid tiles, list rows, and board cards open the detail modal on click, but the container carries **no interactive role** — nested checkboxes, action buttons, and links stay legal. The app name is a real button (`.app-name-btn`, ellipsized, inherits the row's type styles) and is the keyboard/AT path: Tab to it, Enter opens details; the click bubbles to the container handler. Grid card hover lift is CSS (`.c026:hover`), disabled under `prefers-reduced-motion`.
-
-### Chips & Badges
-- **Status Badges:** Circular 7px pulsing status dot + uppercase 11px monospaced text.
-- **Category Badges:** Colored pill carrying subtle semi-transparent background (`rgba(color, 0.15)`) with matching solid border; label text uses `.cat-text` so the light theme darkens it automatically.
-
-### Cards & Tiles
-- **Grid Tile:** 14px border radius, 16px internal padding, prominent 22px port identifier typography in periwinkle accent.
-- **Stats Strip Segment:** Direct interactive button (`.c082`), hover triggers subtle background glow, click opens hardware drawer.
-
-### Inputs & Fields
-- **Search & Filter Inputs:** Background `#101218`, border `1px solid rgba(255, 255, 255, 0.09)`, text `#ECEEF3`, height 34px. Focus visible introduces 2px outline in `#8C9EFF`.
-
-### Navigation & Docks
-- **Sidebar Nav Button:** Height 36px, border radius 8px, 12px horizontal padding. Active state: `rgba(140, 158, 255, 0.14)` background, 2.5px inset accent stripe on the leading edge, accent-colored icon; light theme swaps text to `#0F172A`. The Conflicts button's accessible name comes from its content (label + count badge) so visible text and name always match.
-
-### Signature Component: Telemetry Sparkline
-- **Inline SVG Sparkline:** 60px x 20px polyline rendered with smooth exponential curves, 1.8px stroke width, showing 60 data points of real-time utilization history.
+- **Focus Trapping & Sibling Inerting** (`useFocusTrap`): All modals (`AddAppModal`, `KeyboardShortcutsModal`, `ConfirmDialog`, Category Modal) and drawers (`AppDetailDrawer`, `SystemDrawer`, `CustomizeDrawer`, `UserManagementDrawer`) live inside `#portly-app-root` and trap keyboard focus while marking only sibling background subtrees `inert` + `aria-hidden="true"` synchronously via `useLayoutEffect`.
+- **Motion & Reduced Motion**: Fast `150ms` (`--duration-fast`) and `200ms` drawer (`--duration-drawer`) transitions using `--ease-studio: cubic-bezier(0.2, 0, 0, 1)`. `@media (prefers-reduced-motion: reduce)` disables animations, pulse dots, shimmers, and button press transforms.
+- **Touch & Mobile**: Coarse pointers enlarge buttons/icon controls (`min-height: 40px`) and bump form inputs to `16px` to prevent iOS auto-zoom; overlays honor `env(safe-area-inset-top)` and `env(safe-area-inset-bottom)`.
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** preserve single-line horizontal layouts for the stats strip and toolbar at all screen widths.
-- **Do** use `font-variant-numeric: tabular-nums` for any container holding ports, PIDs, bytes, or percentages.
-- **Do** verify port availability before prompting users with port change migration dialogs.
-- **Do** respect `prefers-reduced-motion` by disabling translation animations while preserving subtle opacity transitions.
-- **Do** maintain safe mode by default for all destructive process and container actions.
-- **Do** route category-colored text through `.cat-text` and set `color-scheme` per theme so native controls follow.
-- **Do** make the app name the keyboard-focusable button inside clickable rows/cards; keep containers role-free.
+- **Do** use semantic CSS variables (`var(--bg)`, `var(--surface-1..3)`, `var(--text)`, `var(--accent)`, `--on-accent`, `--success`, `--warning`, `--danger`) across all components.
+- **Do** keep `HomeView` focused on 1-click launching and actionable anomalies (`attention-banner`), leaving dense table/bulk operations in `Services`.
+- **Do** guard every mutating control with Safe Mode (`safeMode`) and `readOnly` viewer checks.
+- **Do** keep interactive controls separate inside cards/rows (never put `role="button"` on containers holding links or buttons).
 
 ### Don't:
-- **Don't** use decorative gradient text or multi-color glow halos outside semantic statuses.
-- **Don't** hide critical telemetry behind hover tooltips; prioritize glanceable numbers with inline context.
-- **Don't** wrap the stats strip or toolbars onto multiple vertical rows.
-- **Don't** perform destructive Docker container recreation without an automatic rollback snapshot.
-- **Don't** use raw emoji in place of authored, accessible SVG iconography.
-- **Don't** put `role="button"` on a container that nests checkboxes, buttons, or links.
-- **Don't** hard-code dark-palette hexes as component text colors; use the semantic tokens.
+- **Don't** introduce `.c0xx` utility classes, `!important` overrides, or external font/script CDNs.
+- **Don't** write inline dark-mode hex colors in components or override `--accent` inline (set `--user-accent` only).
+- **Don't** use native `window.alert()` or `window.confirm()`; always use `Toast` and `ConfirmDialog`.

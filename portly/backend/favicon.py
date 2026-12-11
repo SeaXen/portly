@@ -605,4 +605,10 @@ async def fetch_or_generate_app_icon_async(app: Dict[str, Any], cache_dir: str) 
     if cached is not None:
         return cached
     assert fut is not None
-    return await asyncio.wrap_future(fut)
+    wrapped = asyncio.wrap_future(fut)
+    try:
+        return await asyncio.shield(wrapped)
+    except asyncio.CancelledError:
+        # Consume late exceptions on the unawaited wrapper after a client disconnect.
+        wrapped.add_done_callback(lambda f: None if f.cancelled() else f.exception())
+        raise

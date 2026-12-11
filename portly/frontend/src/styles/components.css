@@ -32,7 +32,7 @@
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--accent-solid);
   color: var(--on-accent);
   font-weight: 600;
 }
@@ -387,7 +387,7 @@
 .badge-accent {
   background: var(--accent-soft);
   border-color: var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .badge-success {
@@ -440,7 +440,7 @@
 .filter-chip.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -534,7 +534,7 @@
 
 .dropdown-item.is-active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 

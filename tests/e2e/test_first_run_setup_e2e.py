@@ -31,7 +31,9 @@ def test_first_run_setup_creates_admin_and_loads_dashboard(
     page.locator("#setup-confirm-password").fill("Password1234!")
     page.locator("button:has-text('Create Admin Account')").click()
 
-    # Dashboard loads once setup completes.
-    expect(page.locator(".portly-sidebar")).to_be_visible(timeout=15000)
-    expect(page.locator("button.sidebar-nav-btn:has-text('Ports')")).to_be_visible()
-    expect(page.locator(".c081")).to_contain_text("CPU", ignore_case=True)
+    # Dashboard loads once setup completes (Home launcher is the default view).
+    expect(page.locator(".app-sidebar")).to_be_visible(timeout=15000)
+    expect(page.locator("button.sidebar-nav-item:has-text('Home')")).to_be_visible()
+    expect(page.locator("button.sidebar-nav-item:has-text('Services')")).to_be_visible()
+    expect(page.locator(".home-view")).to_be_visible()
+    expect(page.locator(".telemetry-ribbon")).to_contain_text("CPU", ignore_case=True)

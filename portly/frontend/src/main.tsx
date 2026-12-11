@@ -4,8 +4,6 @@ import { App } from './App';
 import { ToastProvider } from './components/Toast';
 import { AuthGate } from './components/AuthGate';
 import './styles/tokens.css';
-import './styles/style.css';
-import './styles/app.css';
 import './styles/base.css';
 import './styles/shell.css';
 import './styles/components.css';

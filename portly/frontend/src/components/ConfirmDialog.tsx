@@ -91,7 +91,7 @@ export function ConfirmDialog({
               padding: '8px 18px',
               borderRadius: 8,
               border: 0,
-              background: isDanger ? 'var(--danger)' : 'var(--accent)',
+              background: isDanger ? 'var(--danger)' : 'var(--accent-solid)',
               color: 'var(--on-accent)',
               fontSize: 14,
               cursor: 'pointer',

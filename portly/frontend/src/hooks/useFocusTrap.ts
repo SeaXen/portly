@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -49,7 +49,7 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>(
   // effect on every parent render would steal focus mid-typing (SSE ticks).
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return;
 
     const container = containerRef.current;

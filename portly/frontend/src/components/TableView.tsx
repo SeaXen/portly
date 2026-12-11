@@ -148,18 +148,18 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
   const showUptime = visibleFields.uptime !== false;
 
   const gridCols = [
-    '32px',
-    '24px',
-    'minmax(160px, 2.2fr)',
-    showPort ? '84px' : null,
-    showSource ? '96px' : null,
-    '115px',
-    showBind ? '110px' : null,
-    '86px',
-    showCpuRam ? '92px' : null,
-    showCpuRam ? '76px' : null,
-    showUptime ? '76px' : null,
-    '220px',
+    '28px',
+    '22px',
+    'minmax(140px, 2fr)',
+    showPort ? '68px' : null,
+    showSource ? '76px' : null,
+    '104px',
+    showBind ? '92px' : null,
+    '80px',
+    showCpuRam ? '82px' : null,
+    showCpuRam ? '66px' : null,
+    showUptime ? '64px' : null,
+    '210px',
   ]
     .filter(Boolean)
     .join(' ');

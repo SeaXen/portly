@@ -98,10 +98,19 @@ def portly_server(portly_server_info):
 @pytest.fixture(scope="session")
 def browser_instance():
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=["--explicitly-allowed-ports=1-65535"]
-        )
+        launch_kwargs = {
+            "headless": True,
+            "args": ["--explicitly-allowed-ports=1-65535"],
+        }
+        env_exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH", "")
+        if env_exe and os.path.isfile(env_exe):
+            launch_kwargs["executable_path"] = env_exe
+        elif not os.path.exists(p.chromium.executable_path):
+            for candidate in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
+                if os.path.isfile(candidate):
+                    launch_kwargs["executable_path"] = candidate
+                    break
+        browser = p.chromium.launch(**launch_kwargs)
         yield browser
         browser.close()
 

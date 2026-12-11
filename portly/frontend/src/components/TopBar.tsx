@@ -209,7 +209,6 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           className="topbar-search-trigger"
-          aria-label="Search services, ports, commands"
           title="Search or run command (⌘K / Ctrl+K)"
           onClick={onOpenCommandPalette}
         >
@@ -218,9 +217,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             <path d="m20 20-3.5-3.5" />
           </svg>
           <span className="topbar-search-placeholder">
-            {search ? `Filter: ${search}` : 'Search services, ports, commands…'}
+            {search ? (
+              <>
+                <span className="sr-only">Search services: </span>
+                Filter: {search}
+              </>
+            ) : (
+              'Search services, ports, commands…'
+            )}
           </span>
-          <kbd className="kbd">⌘K</kbd>
+          <kbd className="kbd" aria-hidden="true">⌘K</kbd>
         </button>
       </div>
 
@@ -230,9 +236,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           className="telemetry-ribbon"
           onClick={onOpenSystemDrawer}
-          aria-label="Open system hardware details"
           title="Open System Hardware Drawer"
         >
+          <span className="sr-only">System hardware telemetry: </span>
           <span className="telemetry-item">
             <span className="telemetry-label">CPU</span>
             <span className={`telemetry-value${metricSeverityClass(stats?.cpu?.percent)}`}>

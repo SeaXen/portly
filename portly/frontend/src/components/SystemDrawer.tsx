@@ -390,7 +390,7 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({
                     .map((iface, i) => (
                       <div key={i} className="inspector-kv-row">
                         <span className="inspector-kv-key">{iface.name}</span>
-                        <span className="inspector-kv-val mono-num" style={{ color: 'var(--accent)' }}>
+                        <span className="inspector-kv-val mono-num" style={{ color: 'var(--accent-text)' }}>
                           {iface.ip}
                         </span>
                       </div>

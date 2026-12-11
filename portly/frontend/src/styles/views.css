@@ -52,7 +52,7 @@
 }
 
 .home-section-toggle:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .home-section-dot {
@@ -94,8 +94,6 @@
   border: 1px solid var(--border);
   transition: border-color var(--duration-fast) var(--ease-studio),
     background-color var(--duration-fast) var(--ease-studio);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 128px;
 }
 
 .app-card:hover {
@@ -135,6 +133,8 @@
 .app-card-title-wrap {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -144,6 +144,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 100%;
   color: var(--text);
   font-size: var(--text-card);
@@ -153,8 +154,15 @@
   padding: 0;
 }
 
+.app-card-launch > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .app-card-launch:hover {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: none;
 }
 
@@ -180,7 +188,7 @@
 .app-card-port {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 500;
 }
 
@@ -192,6 +200,12 @@
   padding-top: 8px;
   border-top: 1px solid var(--border-subtle);
   min-height: 28px;
+}
+
+.app-card.is-compact .app-card-footer {
+  border-top: 0;
+  padding-top: 0;
+  min-height: 24px;
 }
 
 .app-card-metrics {
@@ -286,7 +300,7 @@
 .saved-view-tab.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -303,23 +317,25 @@
   width: 100%;
   max-height: calc(100dvh - 280px);
   overflow: auto;
+  scroll-padding-top: 44px;
+  scroll-padding-bottom: 24px;
   border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--surface-1);
 }
 
 .services-table {
-  min-width: 980px;
+  min-width: 1122px;
   width: 100%;
 }
 
 .services-table-head,
 .services-table-row {
   display: grid;
-  grid-template-columns: 32px 24px minmax(160px, 2.2fr) 90px 82px 120px 115px 76px 76px 76px 140px;
+  grid-template-columns: 28px 22px minmax(140px, 2fr) 68px 76px 104px 92px 80px 82px 66px 64px 210px;
   align-items: center;
-  gap: 8px;
-  padding: 0 14px;
+  gap: 6px;
+  padding: 0 12px;
 }
 
 .services-table-head {
@@ -343,13 +359,10 @@
   font-size: var(--text-body);
   color: var(--text);
   transition: background-color var(--duration-fast) var(--ease-studio);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 48px;
 }
 
 .services-table-wrap.is-comfy .services-table-row {
   height: 58px;
-  contain-intrinsic-size: auto 58px;
 }
 
 .services-table-row:hover {
@@ -396,7 +409,7 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .services-cpu-bar {
@@ -418,7 +431,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 3px;
 }
 
 /* Services Grid View */
@@ -437,8 +450,6 @@
   background: var(--surface-1);
   border: 1px solid var(--border);
   transition: border-color var(--duration-fast) var(--ease-studio);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 180px;
 }
 
 .service-grid-card:hover {
@@ -463,8 +474,6 @@
   padding: 10px 16px;
   border-top: 1px solid var(--border-subtle);
   transition: background-color var(--duration-fast) var(--ease-studio);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 44px;
 }
 
 .service-list-row:first-child {
@@ -477,7 +486,6 @@
 
 .services-list.is-comfy .service-list-row {
   padding: 14px 16px;
-  contain-intrinsic-size: auto 56px;
 }
 
 .is-pinned {
@@ -844,6 +852,10 @@
 }
 
 @media (max-width: 720px) {
+  .app-card-actions {
+    opacity: 1;
+  }
+
   .home-card-grid,
   .home-pinned-grid,
   .services-grid {

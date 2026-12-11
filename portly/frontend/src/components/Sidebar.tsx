@@ -229,7 +229,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 key={item.id}
                 type="button"
-                aria-label={item.label}
+                aria-label={isCollapsed ? item.label : undefined}
                 aria-current={active ? 'page' : undefined}
                 className={`sidebar-nav-item${active ? ' is-active' : ''}`}
                 onClick={() => handleNavClick(item.id)}
@@ -383,7 +383,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onOpenSettings?.();
               onCloseMobile?.();
             }}
-            aria-label="Settings"
+            aria-label={isCollapsed ? 'Settings' : undefined}
             title={isCollapsed ? 'Settings' : undefined}
           >
             <span className="sidebar-safe-meta">
@@ -403,7 +403,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onOpenUserManagement?.();
                 onCloseMobile?.();
               }}
-              aria-label="Users"
+              aria-label={isCollapsed ? 'Users' : undefined}
               title={isCollapsed ? 'Users' : undefined}
             >
               <span className="sidebar-safe-meta">

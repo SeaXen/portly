@@ -103,6 +103,8 @@
   --muted: #8892A6;
 
   --accent: var(--user-accent, #7C93FF);
+  --accent-text: var(--accent);
+  --accent-solid: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 32%, transparent);
   --accent-hover: color-mix(in srgb, var(--accent) 88%, #FFFFFF);
@@ -158,23 +160,25 @@
 
   /* Auto-darken user accent in Light mode so contrast remains >= 4.5:1 on white surfaces */
   --accent: color-mix(in srgb, var(--user-accent, #4355DB) 72%, #0F172A);
+  --accent-text: color-mix(in srgb, var(--accent) 70%, #000000);
+  --accent-solid: color-mix(in srgb, var(--accent) 82%, #000000);
   --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 28%, transparent);
-  --accent-hover: color-mix(in srgb, var(--accent) 85%, #000000);
+  --accent-hover: color-mix(in srgb, var(--accent) 74%, #000000);
   --accent-deep: var(--accent-hover);
   --accent-surface: var(--accent-soft);
   --app-accent: var(--accent);
   --on-accent: #FFFFFF;
 
-  --success: #0E7A56;
+  --success: #0B6B4A;
   --success-soft: color-mix(in srgb, var(--success) 11%, transparent);
   --success-border: color-mix(in srgb, var(--success) 26%, transparent);
 
-  --warning: #B45309;
+  --warning: #8F3F07;
   --warning-soft: color-mix(in srgb, var(--warning) 11%, transparent);
   --warning-border: color-mix(in srgb, var(--warning) 26%, transparent);
 
-  --danger: #C81E1E;
+  --danger: #B91C1C;
   --danger-soft: color-mix(in srgb, var(--danger) 10%, transparent);
   --danger-border: color-mix(in srgb, var(--danger) 26%, transparent);
 
@@ -219,6 +223,8 @@
   --muted: #8A94A8;
 
   --accent: var(--user-accent, #7C93FF);
+  --accent-text: var(--accent);
+  --accent-solid: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 34%, transparent);
   --accent-hover: color-mix(in srgb, var(--accent) 88%, #FFFFFF);
