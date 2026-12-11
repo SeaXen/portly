@@ -83,6 +83,38 @@ describe('Portly v2 App Shell components', () => {
       fireEvent.keyDown(document, { key: 'Escape' });
       expect(screen.queryByRole('menu')).toBeNull();
     });
+
+    it('captures Escape before outer listeners and composes caller trigger ref', () => {
+      const triggerRef = React.createRef<HTMLButtonElement>();
+      const outerKeyDown = vi.fn();
+      document.addEventListener('keydown', outerKeyDown);
+
+      try {
+        render(
+          <Dropdown
+            trigger={
+              <button ref={triggerRef} type="button">
+                Ref Trigger
+              </button>
+            }
+          >
+            <button type="button" role="menuitem" className="dropdown-item">
+              Action
+            </button>
+          </Dropdown>,
+        );
+
+        expect(triggerRef.current).toBeInstanceOf(HTMLButtonElement);
+        fireEvent.click(triggerRef.current!);
+        expect(screen.getByRole('menu')).toBeTruthy();
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.queryByRole('menu')).toBeNull();
+        expect(outerKeyDown).not.toHaveBeenCalled();
+      } finally {
+        document.removeEventListener('keydown', outerKeyDown);
+      }
+    });
   });
 
   describe('SafeModeUnlockPrompt', () => {
@@ -163,6 +195,7 @@ describe('Portly v2 App Shell components', () => {
       fireEvent.click(screen.getByRole('button', { name: /delete category$/i }));
       await waitFor(() => {
         expect(onDeleteCategory).toHaveBeenCalledWith('development');
+        expect(screen.queryByRole('dialog')).toBeNull();
       });
 
       // Persistent footer: Safe Mode pill, Settings, Users
@@ -183,6 +216,7 @@ describe('Portly v2 App Shell components', () => {
             selectedCategory={null}
             onSelectCategory={vi.fn()}
             onNewCategoryClick={vi.fn()}
+            onEditCategory={vi.fn()}
             onDeleteCategory={vi.fn()}
             conflictCount={0}
             safeMode={true}
@@ -196,10 +230,54 @@ describe('Portly v2 App Shell components', () => {
       );
 
       expect(screen.queryByRole('button', { name: /create new category/i })).toBeNull();
+      expect(screen.queryByRole('button', { name: /edit category/i })).toBeNull();
       expect(screen.queryByRole('button', { name: /delete category/i })).toBeNull();
       expect(screen.queryByRole('button', { name: /^users$/i })).toBeNull();
       const safeToggle = screen.getByRole('checkbox', { name: /toggle safe mode/i }) as HTMLInputElement;
       expect(safeToggle.disabled).toBe(true);
+    });
+
+    it('supports category collapse toggle, hover edit callback, and surfaces delete errors', async () => {
+      const onEditCategory = vi.fn();
+      const onDeleteCategory = vi.fn().mockRejectedValue(new Error('Category in use'));
+
+      render(
+        <div id="portly-app-root">
+          <ToastProvider>
+            <Sidebar
+              activeNav="home"
+              onSelectNav={vi.fn()}
+              categories={sampleCategories}
+              selectedCategory={null}
+              onSelectCategory={vi.fn()}
+              onNewCategoryClick={vi.fn()}
+              onEditCategory={onEditCategory}
+              onDeleteCategory={onDeleteCategory}
+              conflictCount={0}
+              safeMode={true}
+              onToggleSafeMode={vi.fn()}
+            />
+          </ToastProvider>
+        </div>,
+      );
+
+      // Edit category button fires callback
+      fireEvent.click(screen.getByRole('button', { name: /edit category development/i }));
+      expect(onEditCategory).toHaveBeenCalledWith(sampleCategories[0]);
+
+      // Collapse categories section hides list
+      const collapseBtn = screen.getByRole('button', { name: /collapse categories/i });
+      fireEvent.click(collapseBtn);
+      expect(screen.queryByText('Development')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /expand categories/i }));
+      expect(screen.getByText('Development')).toBeTruthy();
+
+      // Failed category delete surfaces toast error and keeps ConfirmDialog open
+      fireEvent.click(screen.getByRole('button', { name: /delete category development/i }));
+      fireEvent.click(screen.getByRole('button', { name: /delete category$/i }));
+
+      expect(await screen.findByText('Category in use')).toBeTruthy();
+      expect(screen.getByRole('dialog')).toBeTruthy();
     });
   });
 
@@ -319,12 +397,38 @@ describe('Portly v2 App Shell components', () => {
       expect(screen.queryByRole('button', { name: /add app/i })).toBeNull();
       expect(screen.queryByRole('button', { name: /scan/i })).toBeNull();
     });
+
+    it('renders cleanly without TelemetryProvider and uses ARIA menuitem/separator roles in Export dropdown', () => {
+      render(
+        <ToastProvider>
+          <TopBar
+            title="Home"
+            onOpenCommandPalette={vi.fn()}
+            onOpenAddApp={vi.fn()}
+            onTriggerScan={vi.fn()}
+            theme="dark"
+            onToggleTheme={vi.fn()}
+            stats={sampleStats}
+          />
+        </ToastProvider>,
+      );
+
+      const ribbon = screen.getByRole('button', { name: /system hardware/i });
+      expect(ribbon.textContent).toContain('14%');
+
+      fireEvent.click(screen.getByRole('button', { name: /export or restore backup/i }));
+      const menu = screen.getByRole('menu');
+      expect(menu).toBeTruthy();
+      expect(screen.getAllByRole('menuitem')).toHaveLength(4);
+      expect(screen.getByRole('separator')).toBeTruthy();
+    });
   });
 
   describe('EmptyState', () => {
-    it('supports filtered variant with "No matching services" and "Reset filters", and remains backward compatible', () => {
+    it('supports filtered variant with "No matching services" and "Reset filters", loading skeletons, and empty defaults', () => {
       const onResetFilters = vi.fn();
-      const { rerender } = render(
+      const onAction = vi.fn();
+      const { container, rerender } = render(
         <EmptyState variant="filtered" onResetFilters={onResetFilters} />,
       );
 
@@ -335,6 +439,13 @@ describe('Portly v2 App Shell components', () => {
 
       rerender(<EmptyState variant="loading" />);
       expect(screen.getByText(/discovering services/i)).toBeTruthy();
+      expect(container.querySelector('.skeleton')).not.toBeNull();
+
+      rerender(<EmptyState variant="empty" onAction={onAction} />);
+      expect(screen.queryByText(/matching current filters/i)).toBeNull();
+      const addFirstBtn = screen.getByRole('button', { name: 'Add your first app' });
+      fireEvent.click(addFirstBtn);
+      expect(onAction).toHaveBeenCalledTimes(1);
 
       rerender(<EmptyState message="Custom empty message" />);
       expect(screen.getByText('Custom empty message')).toBeTruthy();

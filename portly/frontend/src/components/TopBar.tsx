@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { api } from '../api';
-import { useTelemetry } from '../state/TelemetryContext';
+import { useOptionalTelemetry } from '../state/TelemetryContext';
+import type { StatsData } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Dropdown } from './Dropdown';
 import { Icon } from './Icon';
@@ -16,6 +17,8 @@ export interface TopBarProps {
   theme: string;
   onToggleTheme: () => void;
   lastScanTime?: number;
+  stats?: StatsData | null;
+  streamDown?: boolean;
   kioskMode?: boolean;
   onToggleKiosk?: () => void;
   user?: any;
@@ -90,6 +93,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   theme,
   onToggleTheme,
   lastScanTime: propLastScanTime,
+  stats: propStats,
+  streamDown: propStreamDown,
   kioskMode,
   onToggleKiosk,
   user,
@@ -99,7 +104,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenMobileMenu,
   scanning: controlledScanning,
 }) => {
-  const { stats, lastScanTime: streamLastScanTime, streamDown } = useTelemetry();
+  const telemetry = useOptionalTelemetry();
+  const stats = telemetry?.stats ?? propStats ?? null;
+  const streamLastScanTime = telemetry?.lastScanTime ?? 0;
+  const streamDown = telemetry?.streamDown ?? propStreamDown ?? false;
   const [internalScanning, setInternalScanning] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<any>(null);
   const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
@@ -314,6 +322,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <a
                   href={api.exportUrl('csv')}
                   download="portly-ports.csv"
+                  role="menuitem"
                   className="dropdown-item"
                   onClick={close}
                 >
@@ -322,6 +331,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <a
                   href={api.exportUrl('markdown')}
                   download="portly-ports.md"
+                  role="menuitem"
                   className="dropdown-item"
                   onClick={close}
                 >
@@ -330,14 +340,16 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <a
                   href={api.exportUrl('json')}
                   download="portly-backup.json"
+                  role="menuitem"
                   className="dropdown-item"
                   onClick={close}
                 >
                   <span>Full JSON Backup</span>
                 </a>
-                <div className="dropdown-divider" />
+                <div className="dropdown-divider" role="separator" />
                 <button
                   type="button"
+                  role="menuitem"
                   className="dropdown-item"
                   onClick={() => {
                     close();

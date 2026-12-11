@@ -5,6 +5,7 @@ import type { Category } from '../types';
 import { BrandMark } from './BrandMark';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Icon } from './Icon';
+import { useToast } from './Toast';
 
 export interface SidebarProps {
   activeNav: string;
@@ -13,6 +14,7 @@ export interface SidebarProps {
   selectedCategory: string | null;
   onSelectCategory: (catId: string | null) => void;
   onNewCategoryClick: () => void;
+  onEditCategory?: (cat: Category) => void;
   onDeleteCategory?: (catId: string) => void | Promise<void>;
   conflictCount: number;
   safeMode: boolean;
@@ -76,6 +78,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedCategory,
   onSelectCategory,
   onNewCategoryClick,
+  onEditCategory,
   onDeleteCategory,
   conflictCount,
   safeMode,
@@ -90,10 +93,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen = false,
   onCloseMobile,
 }) => {
+  const { error: toastError } = useToast();
   const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const [categoriesCollapsed, setCategoriesCollapsed] = useState(false);
   const [showSafeModeModal, setShowSafeModeModal] = useState(false);
   const [autoRelockDuration, setAutoRelockDuration] = useState<number>(300);
   const [pendingDeleteCat, setPendingDeleteCat] = useState<Category | null>(null);
+  const [deletingCategory, setDeletingCategory] = useState(false);
   const safeModalRef = useFocusTrap<HTMLDivElement>(showSafeModeModal, () => setShowSafeModeModal(false));
 
   const isCollapsed = controlledCollapsed ?? internalCollapsed;
@@ -123,16 +129,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const confirmDeleteCategory = async () => {
-    if (!pendingDeleteCat) return;
+    if (!pendingDeleteCat || deletingCategory) return;
     const cat = pendingDeleteCat;
-    setPendingDeleteCat(null);
-    if (onDeleteCategory) {
-      await onDeleteCategory(cat.id);
-    } else {
-      await api.deleteCategory(cat.id);
-    }
-    if (selectedCategory === cat.id) {
-      onSelectCategory(null);
+    setDeletingCategory(true);
+    try {
+      if (onDeleteCategory) {
+        await onDeleteCategory(cat.id);
+      } else {
+        await api.deleteCategory(cat.id);
+      }
+      if (selectedCategory === cat.id) {
+        onSelectCategory(null);
+      }
+      setPendingDeleteCat(null);
+    } catch (err: any) {
+      toastError(err?.message || `Failed to delete category "${cat.name}".`);
+    } finally {
+      setDeletingCategory(false);
     }
   };
 
@@ -235,7 +248,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Categories Section (Single + Category button) */}
         <div className="sidebar-section">
           <div className="sidebar-section-header">
-            <span className="sidebar-hide-collapsed">Categories</span>
+            <button
+              type="button"
+              className="btn-ghost btn-xs sidebar-hide-collapsed"
+              aria-expanded={!categoriesCollapsed}
+              aria-label={categoriesCollapsed ? 'Expand categories' : 'Collapse categories'}
+              onClick={() => setCategoriesCollapsed((prev) => !prev)}
+            >
+              <span>Categories</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {categoriesCollapsed ? (
+                  <polyline points="9 18 15 12 9 6" />
+                ) : (
+                  <polyline points="6 9 12 15 18 9" />
+                )}
+              </svg>
+            </button>
             {!readOnly && (
               <button
                 type="button"
@@ -251,48 +279,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          <div className="sidebar-cat-scroll">
-            {categories.map((cat) => {
-              const isSelected = selectedCategory === cat.id;
-              const catColor = cat.color || 'var(--accent)';
-              const canDelete = !readOnly && cat.id !== 'uncategorized';
+          {!categoriesCollapsed && (
+            <div className="sidebar-cat-scroll">
+              {categories.map((cat) => {
+                const isSelected = selectedCategory === cat.id;
+                const catColor = cat.color || 'var(--accent)';
+                const canDelete = !readOnly && cat.id !== 'uncategorized';
+                const canEdit = !readOnly && Boolean(onEditCategory) && cat.id !== 'uncategorized';
 
-              return (
-                <div
-                  key={cat.id}
-                  className={`sidebar-cat-row${isSelected ? ' is-active' : ''}`}
-                >
-                  <button
-                    type="button"
-                    className="sidebar-cat-trigger"
-                    onClick={() => handleCategoryClick(cat.id)}
-                    title={cat.name}
+                return (
+                  <div
+                    key={cat.id}
+                    className={`sidebar-cat-row${isSelected ? ' is-active' : ''}`}
                   >
-                    <span
-                      className="sidebar-cat-indicator"
-                      style={{ backgroundColor: catColor }}
-                    />
-                    <span className="sidebar-cat-label sidebar-hide-collapsed">{cat.name}</span>
-                    <span className="sidebar-cat-count sidebar-hide-collapsed">
-                      {cat.count ?? 0}
-                    </span>
-                  </button>
-
-                  {canDelete && (
                     <button
                       type="button"
-                      className="sidebar-cat-delete-btn sidebar-hide-collapsed"
-                      aria-label={`Delete category ${cat.name}`}
-                      title={`Delete ${cat.name}`}
-                      onClick={() => setPendingDeleteCat(cat)}
+                      className="sidebar-cat-trigger"
+                      onClick={() => handleCategoryClick(cat.id)}
+                      title={cat.name}
                     >
-                      <Icon name="trash" size={13} />
+                      <span
+                        className="sidebar-cat-indicator"
+                        style={{ backgroundColor: catColor }}
+                      />
+                      <span className="sidebar-cat-label sidebar-hide-collapsed">{cat.name}</span>
+                      <span className="sidebar-cat-count sidebar-hide-collapsed">
+                        {cat.count ?? 0}
+                      </span>
                     </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+
+                    {canEdit && (
+                      <button
+                        type="button"
+                        className="sidebar-cat-edit-btn sidebar-hide-collapsed"
+                        aria-label={`Edit category ${cat.name}`}
+                        title={`Edit ${cat.name}`}
+                        onClick={() => onEditCategory?.(cat)}
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M12 20h9" />
+                          <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                        </svg>
+                      </button>
+                    )}
+
+                    {canDelete && (
+                      <button
+                        type="button"
+                        className="sidebar-cat-delete-btn sidebar-hide-collapsed"
+                        aria-label={`Delete category ${cat.name}`}
+                        title={`Delete ${cat.name}`}
+                        onClick={() => setPendingDeleteCat(cat)}
+                      >
+                        <Icon name="trash" size={13} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Persistent Footer: Safe Mode pill, Settings, Users */}

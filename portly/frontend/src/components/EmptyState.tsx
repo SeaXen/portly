@@ -30,6 +30,9 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         <p className="empty-state-desc">
           {message ?? 'Scanning listening ports and Docker containers on this host.'}
         </p>
+        <div className="empty-state-desc" aria-hidden="true">
+          <div className="skeleton skeleton-line" />
+        </div>
       </div>
     );
   }
@@ -57,6 +60,8 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
     );
   }
 
+  const resolvedActionLabel = actionLabel ?? (onAction ? 'Add your first app' : undefined);
+
   return (
     <div className="empty-state">
       <div className="empty-state-icon">
@@ -64,12 +69,12 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       </div>
       <div className="empty-state-title">{title ?? 'Nothing to show'}</div>
       <p className="empty-state-desc">
-        {message ?? 'No listening ports or applications found matching current filters.'}
+        {message ?? 'No listening ports or applications have been discovered yet.'}
       </p>
-      {actionLabel && onAction && (
+      {resolvedActionLabel && onAction && (
         <div className="empty-state-actions">
           <button type="button" className="btn-secondary" onClick={onAction}>
-            {actionLabel}
+            {resolvedActionLabel}
           </button>
         </div>
       )}

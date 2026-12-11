@@ -27,6 +27,15 @@ interface MenuPosition {
   left: number;
 }
 
+function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null) {
+  if (!ref) return;
+  if (typeof ref === 'function') {
+    ref(value);
+  } else {
+    (ref as React.MutableRefObject<T | null>).current = value;
+  }
+}
+
 export const Dropdown: React.FC<DropdownProps> = ({
   trigger,
   children,
@@ -115,7 +124,7 @@ export const Dropdown: React.FC<DropdownProps> = ({
 
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('click', handleOutside);
-    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown, { capture: true });
     if (usePortal) {
       window.addEventListener('resize', handleReposition);
       window.addEventListener('scroll', handleReposition, true);
@@ -124,7 +133,7 @@ export const Dropdown: React.FC<DropdownProps> = ({
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('click', handleOutside);
-      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('keydown', handleKeyDown, { capture: true });
       if (usePortal) {
         window.removeEventListener('resize', handleReposition);
         window.removeEventListener('scroll', handleReposition, true);
@@ -136,9 +145,13 @@ export const Dropdown: React.FC<DropdownProps> = ({
     const rawTrigger = typeof trigger === 'function' ? trigger({ isOpen, toggle }) : trigger;
     if (React.isValidElement<Record<string, any>>(rawTrigger)) {
       const existingOnClick = rawTrigger.props.onClick;
+      const existingRef =
+        (rawTrigger.props.ref as React.Ref<HTMLElement> | undefined) ??
+        (rawTrigger as unknown as { ref?: React.Ref<HTMLElement> }).ref;
       return React.cloneElement(rawTrigger, {
         ref: (node: HTMLElement | null) => {
           triggerRef.current = node;
+          assignRef(existingRef, node);
         },
         'aria-haspopup': 'menu',
         'aria-expanded': isOpen,

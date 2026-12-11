@@ -119,6 +119,10 @@ export function useTelemetry(): TelemetryContextValue {
   return ctx;
 }
 
+export function useOptionalTelemetry(): TelemetryContextValue | null {
+  return useContext(TelemetryContext);
+}
+
 const NOOP_DISPATCH: TelemetryDispatchValue = {
   applyStatsTick: () => {},
   setStreamDown: () => {},

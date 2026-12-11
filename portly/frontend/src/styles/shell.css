@@ -266,11 +266,11 @@
   color: var(--muted);
 }
 
+.sidebar-cat-edit-btn,
 .sidebar-cat-delete-btn {
   width: 24px;
   height: 24px;
   flex: none;
-  margin-right: 4px;
   border-radius: 6px;
   color: var(--muted);
   display: inline-flex;
@@ -282,9 +282,20 @@
     background-color var(--duration-fast) var(--ease-studio);
 }
 
+.sidebar-cat-delete-btn {
+  margin-right: 4px;
+}
+
+.sidebar-cat-row:hover .sidebar-cat-edit-btn,
+.sidebar-cat-row:focus-within .sidebar-cat-edit-btn,
 .sidebar-cat-row:hover .sidebar-cat-delete-btn,
 .sidebar-cat-row:focus-within .sidebar-cat-delete-btn {
   opacity: 1;
+}
+
+.sidebar-cat-edit-btn:hover {
+  color: var(--text);
+  background: var(--hover-fill);
 }
 
 .sidebar-cat-delete-btn:hover {
