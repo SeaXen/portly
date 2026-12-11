@@ -52,6 +52,10 @@ def is_safe_target_ip(ip_str: str) -> bool:
     try:
         clean = unbracket_host(ip_str).split("%", 1)[0]
         ip = ipaddress.ip_address(clean)
+        if isinstance(ip, ipaddress.IPv6Address):
+            mapped = getattr(ip, "ipv4_mapped", None)
+            if mapped is not None:
+                ip = mapped
         for blocked in BLOCKED_IP_RANGES:
             if ip in blocked:
                 return False
@@ -67,6 +71,12 @@ def resolve_and_check_host(host: str) -> Tuple[bool, str]:
         return False, ""
     if clean_host in ("localhost", "127.0.0.1", "::1"):
         return True, "::1" if clean_host == "::1" else "127.0.0.1"
+
+    try:
+        ipaddress.ip_address(clean_host.split("%", 1)[0])
+        return (True, clean_host) if is_safe_target_ip(clean_host) else (False, "")
+    except ValueError:
+        pass
 
     try:
         addr_info = socket.getaddrinfo(clean_host, None)

@@ -68,6 +68,10 @@ def build_tls_context(verify_tls: Optional[bool] = None) -> ssl.SSLContext:
 
 
 def _blocked_health_ip(ip) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            return _blocked_health_ip(mapped)
     # Loopback is a legitimate health target (::1 is "reserved" in Python's
     # IPv6 special-purpose registry, so exempt loopback explicitly).
     if ip.is_loopback:

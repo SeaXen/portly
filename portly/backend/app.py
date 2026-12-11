@@ -1185,6 +1185,11 @@ async def get_app_tls_endpoint(app_id: str, user: Dict[str, Any] = Depends(requi
         raise HTTPException(status_code=400, detail={"code": "INVALID_PORT", "message": "App does not have an active port"})
 
     host = _resolve_upstream_host(target_app)
+    if not _is_safe_health_host(host):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "UNSAFE_HOST", "message": "Refusing TLS inspection on blocked or link-local address"},
+        )
     res = await asyncio.to_thread(tls_inspector.inspect_tls_certificate, host, port)
     update_tls_cache(app_id, res)
     return res

@@ -551,3 +551,50 @@ def test_tls_fields_omitted_until_inspected_and_populated_by_poller(tmp_path, mo
         assert sec_cached["tls_expired"] is False
     finally:
         merge_mod.clear_tls_cache()
+
+
+def test_ipv4_mapped_ipv6_ssrf_blocked_in_health_and_favicon():
+    # Blocked link-local / metadata IPv4-mapped IPv6
+    assert health._is_safe_health_host("::ffff:169.254.169.254") is False
+    assert health._is_safe_health_host("[::ffff:169.254.169.254]") is False
+    ok, code, _ = health.check_http_endpoint("http://[::ffff:169.254.169.254]/latest/meta-data")
+    assert ok is False
+    assert code == 403
+
+    assert favicon_module.is_safe_target_ip("::ffff:169.254.169.254") is False
+    assert favicon_module.is_safe_target_ip("[::ffff:169.254.169.254]") is False
+    assert favicon_module.resolve_and_check_host("::ffff:169.254.169.254")[0] is False
+    assert favicon_module.fetch_favicon_from_url("http://[::ffff:169.254.169.254]/favicon.ico") is None
+
+    # Legitimate IPv4-mapped IPv6 loopback remains allowed
+    assert health._is_safe_health_host("::ffff:127.0.0.1") is True
+    assert favicon_module.is_safe_target_ip("::ffff:127.0.0.1") is True
+
+
+def test_tls_endpoint_blocks_ssrf_targets(tmp_path, monkeypatch):
+    test_store = Store(str(tmp_path / "tls_ssrf.db"))
+    test_store.upsert_custom_app("meta1", "Metadata v4", "169.254.169.254", 443)
+    test_store.upsert_custom_app("meta2", "Metadata v6-mapped", "[::ffff:169.254.169.254]", 443)
+
+    orig_store = app_module.store
+    orig_cached = list(app_module._cached_apps)
+    app_module.store = test_store
+    app_module._cached_apps = []
+
+    tls_called = []
+    monkeypatch.setattr(
+        app_module.tls_inspector,
+        "inspect_tls_certificate",
+        lambda *a, **k: tls_called.append(a) or {},
+    )
+
+    try:
+        client = TestClient(app_module.app)
+        res_v4 = client.get("/api/apps/custom:meta1/tls")
+        assert res_v4.status_code == 400
+        res_v6 = client.get("/api/apps/custom:meta2/tls")
+        assert res_v6.status_code == 400
+        assert tls_called == []
+    finally:
+        app_module.store = orig_store
+        app_module._cached_apps = orig_cached
