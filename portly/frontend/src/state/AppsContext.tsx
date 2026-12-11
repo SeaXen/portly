@@ -10,6 +10,7 @@ import type {
   ViewItem,
 } from '../types';
 import { useTelemetryDispatch } from './TelemetryContext';
+import { usePageVisible } from '../hooks/usePageVisible';
 
 export interface AppsContextValue {
   apps: AppItem[];
@@ -54,6 +55,8 @@ export const AppsProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const appsRef = useRef(apps);
   appsRef.current = apps;
   const lastEventsTsRef = useRef<number>(0);
+  const visible = usePageVisible();
+  const wasHiddenRef = useRef(false);
 
   const reloadAll = useCallback(async () => {
     setInitialLoading(true);
@@ -154,6 +157,15 @@ export const AppsProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [reloadAll]);
 
   useEffect(() => {
+    if (!visible) {
+      wasHiddenRef.current = true;
+      return;
+    }
+    if (wasHiddenRef.current) {
+      wasHiddenRef.current = false;
+      void refresh();
+    }
+
     let es: EventSource | null = null;
     let fallbackInterval: ReturnType<typeof setInterval> | null = null;
     let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -297,7 +309,7 @@ export const AppsProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (fallbackInterval) clearInterval(fallbackInterval);
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
     };
-  }, [refresh, telemetry]);
+  }, [refresh, telemetry, visible]);
 
   const value = useMemo<AppsContextValue>(
     () => ({

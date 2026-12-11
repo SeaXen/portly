@@ -251,6 +251,52 @@ describe('TelemetryContext and AppsContext decoupling', () => {
     expect(appsRenderCount.current).toBe(settledAppsRenders + 1);
   });
 
+  it('closes EventSource when hidden and reopens once with one refresh when visible', async () => {
+    const setVis = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => state === 'hidden' });
+    };
+    setVis('visible');
+
+    const getAppsSpy = vi.spyOn(api, 'getApps');
+    const Harness: React.FC = () => {
+      const { initialLoading } = useApps();
+      return <div data-testid="ready">{initialLoading ? 'loading' : 'ready'}</div>;
+    };
+
+    render(
+      <TelemetryProvider>
+        <AppsProvider>
+          <Harness />
+        </AppsProvider>
+      </TelemetryProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('ready').textContent).toBe('ready'));
+    expect(MockEventSource.instances).toHaveLength(1);
+    const firstEs = MockEventSource.instances[0];
+    const initialGetAppsCalls = getAppsSpy.mock.calls.length;
+
+    // Hide tab -> EventSource must close immediately
+    act(() => {
+      setVis('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(firstEs.closed).toBe(true);
+    expect(MockEventSource.instances).toHaveLength(1);
+
+    // Show tab -> one refresh + one new EventSource (no duplicate listeners)
+    await act(async () => {
+      setVis('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(MockEventSource.instances).toHaveLength(2);
+    expect(getAppsSpy.mock.calls.length).toBe(initialGetAppsCalls + 1);
+
+    setVis('visible');
+  });
+
   it('reorderApps rollback restores only sort_order and preserves concurrent app updates', async () => {
     let rejectReorder!: (err: Error) => void;
     vi.spyOn(api, 'reorderApps').mockImplementation(
