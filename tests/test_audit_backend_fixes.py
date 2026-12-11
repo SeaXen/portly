@@ -156,10 +156,15 @@ def test_stack_name_traversal_rejected():
 def test_session_revoked_in_db_is_rejected_without_local_clear(monkeypatch, tmp_path):
     test_store = Store(str(tmp_path / "sessions.db"))
     monkeypatch.setattr(auth, "_store", test_store)
+    now_mono = [1000.0]
+    monkeypatch.setattr(auth.time, "monotonic", lambda: now_mono[0])
     token = auth.create_session("u_s", "session_user", role="admin")
     assert auth.validate_session(token) is not None
     # Simulate a different worker revoking the session directly in the DB.
     test_store.delete_session(token)
+    # Within the 30s TTL read cache, validate_session serves without SQLite reads;
+    # once TTL expires, the DB deletion is observed and rejected without local clear.
+    now_mono[0] += auth.SESSION_CACHE_TTL_SEC + 1.0
     assert auth.validate_session(token) is None
 
 

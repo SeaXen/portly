@@ -38,6 +38,22 @@ _stats_executor_lock = threading.Lock()
 _activity_probe: Optional[Callable[[], bool]] = None
 _background_workers_enabled = False
 _stats_stop_event = threading.Event()
+_active_clients: int = 0
+_stats_cond = threading.Condition()
+_STATS_POLL_INTERVAL_SEC = 6.0
+
+
+def set_active_clients(count: int) -> None:
+    """Update active SSE client count and wake the stats collector when clients connect."""
+    global _active_clients
+    with _stats_cond:
+        _active_clients = max(0, int(count))
+        _stats_cond.notify_all()
+
+
+def get_active_clients() -> int:
+    with _stats_cond:
+        return _active_clients
 
 
 def enable_docker_background_workers():
@@ -45,6 +61,8 @@ def enable_docker_background_workers():
     global _background_workers_enabled
     _background_workers_enabled = True
     _stats_stop_event.clear()
+    with _stats_cond:
+        _stats_cond.notify_all()
     if _docker_available and _client is not None:
         _start_event_listener()
         _start_stats_collector()
@@ -55,6 +73,8 @@ def shutdown_docker_background_workers():
     global _background_workers_enabled, _stats_executor
     _background_workers_enabled = False
     _stats_stop_event.set()
+    with _stats_cond:
+        _stats_cond.notify_all()
     with _stats_executor_lock:
         if _stats_executor is not None:
             _stats_executor.shutdown(wait=False, cancel_futures=True)
@@ -254,6 +274,36 @@ def _collect_running_container_stats(containers: List[Any]) -> Set[str]:
     return active_ids
 
 
+def _stats_worker_loop() -> None:
+    """Poll running container stats every 6s when clients are connected, pausing at 0 clients."""
+    global _client, _docker_available
+    while _background_workers_enabled and not _stats_stop_event.is_set():
+        with _stats_cond:
+            while (
+                _background_workers_enabled
+                and not _stats_stop_event.is_set()
+                and _active_clients <= 0
+            ):
+                _stats_cond.wait(timeout=1.0)
+        if not _background_workers_enabled or _stats_stop_event.is_set():
+            break
+        if not _docker_available or not _client:
+            _stats_stop_event.wait(5)
+            continue
+        try:
+            running_containers = _client.containers.list(filters={"status": "running"})
+            active_ids = _collect_running_container_stats(running_containers)
+            # Purge inactive containers from cache
+            for cid in list(_container_stats_cache.keys()):
+                if cid not in active_ids:
+                    clear_container_stats_cache(cid)
+        except Exception:
+            pass
+        with _stats_cond:
+            if _background_workers_enabled and not _stats_stop_event.is_set() and _active_clients > 0:
+                _stats_cond.wait(timeout=_STATS_POLL_INTERVAL_SEC)
+
+
 def _start_stats_collector():
     """Background task to periodically collect real CPU, memory, and IO metrics for running containers."""
     global _stats_thread
@@ -262,25 +312,7 @@ def _start_stats_collector():
     if _stats_thread and _stats_thread.is_alive():
         return
 
-    def stats_worker():
-        global _client, _docker_available
-        while _background_workers_enabled and not _stats_stop_event.is_set():
-            if not _docker_available or not _client:
-                _stats_stop_event.wait(5)
-                continue
-            try:
-                running_containers = _client.containers.list(filters={"status": "running"})
-                active_ids = _collect_running_container_stats(running_containers)
-                # Purge inactive containers from cache
-                for cid in list(_container_stats_cache.keys()):
-                    if cid not in active_ids:
-                        clear_container_stats_cache(cid)
-            except Exception:
-                pass
-            active = _activity_probe() if _activity_probe else True
-            _stats_stop_event.wait(4 if active else 10)
-
-    _stats_thread = threading.Thread(target=stats_worker, daemon=True, name="portly-docker-stats")
+    _stats_thread = threading.Thread(target=_stats_worker_loop, daemon=True, name="portly-docker-stats")
     _stats_thread.start()
 
 

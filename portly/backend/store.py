@@ -27,6 +27,14 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _source_from_app_id(app_id: str) -> str:
+    if app_id.startswith("host:"):
+        return "host"
+    if app_id.startswith("docker:"):
+        return "docker"
+    return "custom"
+
+
 class Store:
     def __new__(cls, db_path: str = DEFAULT_DB_PATH):
         norm_path = os.path.abspath(db_path)
@@ -41,6 +49,8 @@ class Store:
         if getattr(self, "_initialized", False):
             return
         self.db_path = os.path.abspath(db_path)
+        self._event_insert_count = 0
+        self._event_prune_lock = threading.Lock()
         db_dir = os.path.dirname(self.db_path)
         if db_dir:
             os.makedirs(db_dir, exist_ok=True)
@@ -248,6 +258,7 @@ class Store:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_health_app_ts ON health_history(app_id, ts DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_health_app_id ON health_history(app_id, id DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);")
 
             conn.commit()
 
@@ -511,7 +522,7 @@ class Store:
                     app_id
                 ))
             else:
-                source = kwargs.get("source", "host" if app_id.startswith("host:") else ("docker" if app_id.startswith("docker:") else "custom"))
+                source = kwargs.get("source", _source_from_app_id(app_id))
                 tags = kwargs.get("tags", [])
                 tags_str = json.dumps(tags) if isinstance(tags, list) else str(tags)
                 pinned_val = 1 if kwargs.get("pinned") is True else (0 if kwargs.get("pinned") is False else None)
@@ -553,7 +564,7 @@ class Store:
                     (updated, app_id),
                 )
                 if cur.rowcount == 0:
-                    source = "host" if app_id.startswith("host:") else ("docker" if app_id.startswith("docker:") else "custom")
+                    source = _source_from_app_id(app_id)
                     conn.execute(
                         "INSERT INTO apps (id, source, sort_order, created_at) VALUES (?, ?, ?, ?)",
                         (app_id, source, updated, now),
@@ -561,6 +572,71 @@ class Store:
                 updated += 1
             conn.commit()
         return updated
+
+    def bulk_update_overrides(
+        self,
+        app_ids: List[str],
+        action: str,
+        category_id: Optional[str] = None,
+        tag: Optional[str] = None,
+    ) -> List[str]:
+        """Apply bulk app override updates (move, tag, pin, unpin, hide, unhide) in a single transaction."""
+        act = (action or "").strip().lower()
+        clean_ids = [aid for aid in app_ids if isinstance(aid, str) and aid]
+        if act not in ("move", "tag", "pin", "unpin", "hide", "unhide"):
+            raise ValueError(f"Unsupported bulk override action: {action}")
+        clean_cat = (category_id or "").strip()
+        clean_tag = (tag or "").strip()
+        if act == "move" and not clean_cat:
+            raise ValueError("category_id is required for 'move' action.")
+        if act == "tag" and not clean_tag:
+            raise ValueError("tag is required for 'tag' action.")
+        if not clean_ids:
+            return []
+
+        now = time.time()
+        unique_ids = list(dict.fromkeys(clean_ids))
+        with self._get_connection() as conn:
+            if act == "tag":
+                existing_tags: Dict[str, List[str]] = {}
+                for i in range(0, len(unique_ids), 500):
+                    chunk = unique_ids[i:i + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur = conn.execute(
+                        f"SELECT id, tags FROM apps WHERE id IN ({placeholders})",
+                        chunk,
+                    )
+                    for row in cur.fetchall():
+                        existing_tags[row["id"]] = json.loads(row["tags"] or "[]")
+                rows = []
+                for aid in unique_ids:
+                    tags = list(existing_tags.get(aid) or [])
+                    if clean_tag not in tags:
+                        tags.append(clean_tag)
+                        rows.append((aid, _source_from_app_id(aid), json.dumps(tags), now))
+                if rows:
+                    conn.executemany("""
+                        INSERT INTO apps (id, source, tags, created_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET tags = excluded.tags
+                    """, rows)
+            else:
+                col_map: Dict[str, Tuple[str, Any]] = {
+                    "move": ("category_id", clean_cat),
+                    "pin": ("pinned", 1),
+                    "unpin": ("pinned", 0),
+                    "hide": ("hidden", 1),
+                    "unhide": ("hidden", 0),
+                }
+                col, val = col_map[act]
+                rows = [(aid, _source_from_app_id(aid), val, now) for aid in unique_ids]
+                conn.executemany(f"""
+                    INSERT INTO apps (id, source, {col}, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET {col} = excluded.{col}
+                """, rows)
+            conn.commit()
+        return clean_ids
 
     # Categories
     def get_categories(self) -> List[Dict[str, Any]]:
@@ -759,29 +835,47 @@ class Store:
             conn.commit()
 
     # Events
+    def _prune_events_on_conn(
+        self,
+        conn: sqlite3.Connection,
+        max_events: int = 1000,
+        max_audit_events: int = 5000,
+    ) -> None:
+        # Prune discovery noise and audit trails separately so busy-host
+        # port churn cannot evict human audit records.
+        conn.execute("""
+            DELETE FROM events WHERE type IN ('port_opened','port_closed','container_state','port_conflict')
+            AND id NOT IN (
+                SELECT id FROM events WHERE type IN ('port_opened','port_closed','container_state','port_conflict')
+                ORDER BY id DESC LIMIT ?
+            )
+        """, (max_events,))
+        conn.execute("""
+            DELETE FROM events WHERE type NOT IN ('port_opened','port_closed','container_state','port_conflict')
+            AND id NOT IN (
+                SELECT id FROM events WHERE type NOT IN ('port_opened','port_closed','container_state','port_conflict')
+                ORDER BY id DESC LIMIT ?
+            )
+        """, (max_audit_events,))
+
+    def prune_events(self, max_events: int = 1000, max_audit_events: int = 5000) -> None:
+        """Prune old discovery noise and audit events outside the hot insert path."""
+        with self._get_connection() as conn:
+            self._prune_events_on_conn(conn, max_events=max_events, max_audit_events=max_audit_events)
+            conn.commit()
+
     def log_event(self, event_type: str, message: str, app_id: Optional[str] = None, actor: str = "system", max_events: int = 1000) -> Dict[str, Any]:
         now = time.time()
+        with self._event_prune_lock:
+            self._event_insert_count += 1
+            should_prune = (self._event_insert_count % 50) == 0
         with self._get_connection() as conn:
             cur = conn.execute("""
                 INSERT INTO events (ts, type, app_id, message, actor)
                 VALUES (?, ?, ?, ?, ?)
             """, (now, event_type, app_id, message, actor))
-            # Prune discovery noise and audit trails separately so busy-host
-            # port churn cannot evict human audit records.
-            conn.execute("""
-                DELETE FROM events WHERE type IN ('port_opened','port_closed','container_state','port_conflict')
-                AND id NOT IN (
-                    SELECT id FROM events WHERE type IN ('port_opened','port_closed','container_state','port_conflict')
-                    ORDER BY id DESC LIMIT ?
-                )
-            """, (max_events,))
-            conn.execute("""
-                DELETE FROM events WHERE type NOT IN ('port_opened','port_closed','container_state','port_conflict')
-                AND id NOT IN (
-                    SELECT id FROM events WHERE type NOT IN ('port_opened','port_closed','container_state','port_conflict')
-                    ORDER BY id DESC LIMIT 5000
-                )
-            """)
+            if should_prune:
+                self._prune_events_on_conn(conn, max_events=max_events)
             conn.commit()
             return {"id": cur.lastrowid, "ts": now, "type": event_type, "app_id": app_id, "message": message, "actor": actor}
 

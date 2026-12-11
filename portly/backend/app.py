@@ -30,6 +30,7 @@ from portly.backend.discovery.docker_src import (
     enable_docker_background_workers,
     get_docker_client,
     is_docker_available,
+    set_active_clients,
     set_activity_probe,
     set_on_docker_event,
     shutdown_docker_background_workers,
@@ -192,10 +193,7 @@ def _safe_mode_sse_fields() -> Dict[str, Any]:
     return {"safe_mode": is_safe, "unlock_remaining_sec": remaining}
 
 
-def _broadcast_sse_message(payload: Dict[str, Any]) -> None:
-    if not _sse_subscribers:
-        return
-    msg_str = json.dumps(payload)
+def _enqueue_sse_message(msg_str: str) -> None:
     for q in list(_sse_subscribers):
         try:
             if q.full():
@@ -206,6 +204,22 @@ def _broadcast_sse_message(payload: Dict[str, Any]) -> None:
             q.put_nowait(msg_str)
         except Exception:
             pass
+
+
+def _broadcast_sse_message(payload: Dict[str, Any]) -> None:
+    if not _sse_subscribers:
+        return
+    msg_str = json.dumps(payload)
+    loop = _main_event_loop
+    if loop is not None and loop.is_running():
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not loop:
+            loop.call_soon_threadsafe(_enqueue_sse_message, msg_str)
+            return
+    _enqueue_sse_message(msg_str)
 
 
 def _auto_relock_safe_mode_if_expired() -> bool:
@@ -240,7 +254,7 @@ def _auto_relock_safe_mode_if_expired() -> bool:
 
 
 async def refresh_discovery():
-    global _cached_apps, _cached_conflicts, _last_scan_time, _refresh_seq, _refresh_done_seq, _last_sse_snapshot_key, _last_sse_structural_key
+    global _cached_apps, _cached_conflicts, _last_scan_time, _refresh_seq, _refresh_done_seq, _last_sse_structural_key
     # Coalesce trigger bursts: waiters whose trigger is already covered by a
     # completed rebuild skip their own full merge (no sequential stampede).
     _refresh_seq += 1
@@ -281,7 +295,6 @@ async def refresh_discovery():
             structural_key = _sse_structural_fingerprint(safe_apps, _cached_conflicts, docker_avail, docker_err)
             apps_changed = bool(events) or structural_key != _last_sse_structural_key
             _last_sse_structural_key = structural_key
-            _last_sse_snapshot_key = _sse_snapshot_fingerprint(safe_apps, _cached_conflicts, docker_avail, docker_err)
 
             safe_mode_fields = await asyncio.to_thread(_safe_mode_sse_fields)
             app_metrics = _build_app_metrics(safe_apps)
@@ -353,6 +366,22 @@ def mask_sensitive_env(env_dict: Dict[str, Any]) -> Dict[str, str]:
     return masked
 
 
+async def _background_maintenance_step(maintenance_tick: int) -> None:
+    """Run one periodic safe-mode relock and DB retention maintenance pass."""
+    await asyncio.to_thread(_auto_relock_safe_mode_if_expired)
+
+    # Expired session and event pruning (every 5 minutes = 60 ticks * 5s)
+    if maintenance_tick % 60 == 0:
+        try:
+            await asyncio.to_thread(auth.prune_expired_sessions)
+        except Exception as e:
+            logger.warning(f"Error pruning expired sessions: {e}")
+        try:
+            await asyncio.to_thread(store.prune_events)
+        except Exception as e:
+            logger.warning(f"Error pruning events: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _main_event_loop
@@ -370,6 +399,7 @@ async def lifespan(app: FastAPI):
         return
 
     set_activity_probe(_is_dashboard_active)
+    set_active_clients(len(_sse_subscribers))
     enable_docker_background_workers()
     # Initial scan
     await refresh_discovery()
@@ -428,16 +458,7 @@ async def lifespan(app: FastAPI):
         while True:
             await asyncio.sleep(5)  # Check every 5 seconds for responsive auto-relock
             maintenance_tick += 1
-
-            # Auto-relock check
-            _auto_relock_safe_mode_if_expired()
-
-            # Expired session pruning (every 5 minutes = 60 ticks * 5s)
-            if maintenance_tick % 60 == 0:
-                try:
-                    await asyncio.to_thread(auth.prune_expired_sessions)
-                except Exception as e:
-                    logger.warning(f"Error pruning expired sessions: {e}")
+            await _background_maintenance_step(maintenance_tick)
 
     poller_task = asyncio.create_task(background_poller())
     health_task = asyncio.create_task(background_health_poller())
@@ -445,7 +466,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        set_active_clients(0)
         shutdown_docker_background_workers()
+        favicon_module.shutdown_favicon_executor()
         poller_task.cancel()
         health_task.cancel()
         maint_task.cancel()
@@ -1312,7 +1335,7 @@ async def get_app_favicon_endpoint(app_id: str, user: Dict[str, Any] = Depends(r
         )
 
     icons_dir = os.path.join(DEFAULT_DATA_DIR, "icons")
-    data, mime = await asyncio.to_thread(favicon_module.fetch_or_generate_app_icon, target_app, icons_dir)
+    data, mime = await favicon_module.fetch_or_generate_app_icon_async(target_app, icons_dir)
     return Response(
         content=data,
         media_type=mime,
@@ -1540,58 +1563,26 @@ async def bulk_action(data: BulkActionModel, user: Dict[str, Any] = Depends(requ
     succeeded = []
     failed = []
 
-    if action == "move":
+    if action in ("move", "tag", "pin", "unpin", "hide", "unhide"):
         cat_id = (data.category_id or "").strip()
-        if not cat_id:
+        tag = (data.tag or "").strip()
+        if action == "move" and not cat_id:
             raise HTTPException(
                 status_code=400,
                 detail={"code": "INVALID_BULK_ACTION", "message": "category_id is required for 'move' action."},
             )
-        def _bulk_move():
-            for app_id in ids:
-                store.upsert_app_override(app_id, category_id=cat_id)
-                succeeded.append(app_id)
-        await asyncio.to_thread(_bulk_move)
-    elif action == "tag":
-        tag = (data.tag or "").strip()
-        if not tag:
+        if action == "tag" and not tag:
             raise HTTPException(
                 status_code=400,
                 detail={"code": "INVALID_BULK_ACTION", "message": "tag is required for 'tag' action."},
             )
-        def _bulk_tag():
-            for app_id in ids:
-                app_meta = store.get_app(app_id) or {}
-                tags = list(app_meta.get("tags") or [])
-                if tag not in tags:
-                    tags.append(tag)
-                    store.upsert_app_override(app_id, tags=tags)
-                succeeded.append(app_id)
-        await asyncio.to_thread(_bulk_tag)
-    elif action == "pin":
-        def _bulk_pin():
-            for app_id in ids:
-                store.upsert_app_override(app_id, pinned=True)
-                succeeded.append(app_id)
-        await asyncio.to_thread(_bulk_pin)
-    elif action == "unpin":
-        def _bulk_unpin():
-            for app_id in ids:
-                store.upsert_app_override(app_id, pinned=False)
-                succeeded.append(app_id)
-        await asyncio.to_thread(_bulk_unpin)
-    elif action == "hide":
-        def _bulk_hide():
-            for app_id in ids:
-                store.upsert_app_override(app_id, hidden=True)
-                succeeded.append(app_id)
-        await asyncio.to_thread(_bulk_hide)
-    elif action == "unhide":
-        def _bulk_unhide():
-            for app_id in ids:
-                store.upsert_app_override(app_id, hidden=False)
-                succeeded.append(app_id)
-        await asyncio.to_thread(_bulk_unhide)
+        succeeded = await asyncio.to_thread(
+            store.bulk_update_overrides,
+            ids,
+            action,
+            category_id=cat_id or None,
+            tag=tag or None,
+        )
     elif action in ("start", "stop", "restart"):
         safe_mode = await asyncio.to_thread(store.get_setting, "safe_mode", "true")
         if safe_mode.lower() == "true":
@@ -3183,6 +3174,7 @@ async def sse_stream(request: Request, user: Dict[str, Any] = Depends(require_au
         # Registration and removal live in the same try/finally so an aborted
         # stream (client gone before the first yield) cannot leak a subscriber.
         _sse_subscribers.append(q)
+        set_active_clients(len(_sse_subscribers))
         try:
             q.put_nowait(initial_msg)
             while True:
@@ -3202,6 +3194,7 @@ async def sse_stream(request: Request, user: Dict[str, Any] = Depends(require_au
         finally:
             if q in _sse_subscribers:
                 _sse_subscribers.remove(q)
+            set_active_clients(len(_sse_subscribers))
 
     return EventSourceResponse(event_generator())
 

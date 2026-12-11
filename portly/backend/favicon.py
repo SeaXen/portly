@@ -1,6 +1,8 @@
 """Automatic Favicon and App Icon Fetcher with SSRF, private network safeguards, and SVG sanitization."""
 
+import asyncio
 import base64
+from concurrent.futures import Future, ThreadPoolExecutor
 import hashlib
 from html.parser import HTMLParser
 import ipaddress
@@ -8,6 +10,7 @@ import logging
 import os
 import re
 import socket
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -17,6 +20,39 @@ from portly.backend.health import build_tls_context, format_host_for_url, resolv
 from portly.backend.store import DEFAULT_DATA_DIR
 
 logger = logging.getLogger("portly.favicon")
+
+_FAVICON_MAX_WORKERS = 4
+_favicon_executor: Optional[ThreadPoolExecutor] = None
+_favicon_executor_lock = threading.Lock()
+_inflight_probes: Dict[Tuple[str, str], Future] = {}
+_inflight_lock = threading.Lock()
+
+
+def get_favicon_executor() -> ThreadPoolExecutor:
+    """Return the dedicated bounded ThreadPoolExecutor(max_workers=4) for favicon probes."""
+    global _favicon_executor
+    with _favicon_executor_lock:
+        if _favicon_executor is None:
+            _favicon_executor = ThreadPoolExecutor(
+                max_workers=_FAVICON_MAX_WORKERS,
+                thread_name_prefix="portly-favicon",
+            )
+        return _favicon_executor
+
+
+def shutdown_favicon_executor() -> None:
+    """Release the dedicated favicon executor on application shutdown."""
+    global _favicon_executor
+    with _favicon_executor_lock:
+        if _favicon_executor is not None:
+            _favicon_executor.shutdown(wait=False, cancel_futures=True)
+            _favicon_executor = None
+
+
+def _clear_inflight_probe(key: Tuple[str, str], fut: Future) -> None:
+    with _inflight_lock:
+        if _inflight_probes.get(key) is fut:
+            _inflight_probes.pop(key, None)
 
 DEFAULT_FALLBACK_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#8C9EFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <circle cx="12" cy="12" r="10" stroke="#8C9EFF" fill="#141824" />
@@ -354,6 +390,9 @@ def _default_icons_dir() -> str:
 def invalidate_favicon_cache(app_id: str, cache_dir: Optional[str] = None) -> int:
     """Remove cached icon and .none negative-cache files for app_id."""
     target_dir = cache_dir or _default_icons_dir()
+    key = (os.path.abspath(target_dir), app_id)
+    with _inflight_lock:
+        _inflight_probes.pop(key, None)
     safe_name = hashlib.sha256(app_id.encode()).hexdigest()[:24]
     removed = 0
     for ext in (".none", *_CACHE_EXTENSIONS):
@@ -421,25 +460,12 @@ def get_fallback_svg(letter: str = "A") -> Tuple[bytes, str]:
     return svg.encode("utf-8"), "image/svg+xml"
 
 
-def fetch_or_generate_app_icon(app: Dict[str, Any], cache_dir: str) -> Tuple[bytes, str]:
-    """
-    Checks cache -> icon override -> url_override -> host/port (/favicon.ico and HTML <link>) -> fallback SVG.
-    """
+def _probe_and_cache_app_icon(app: Dict[str, Any], cache_dir: str, none_fp: str) -> Tuple[bytes, str]:
+    """Execute the blocking icon probe sequence once and persist result or negative-cache marker."""
     app_id = app.get("id", "app")
     cached = get_cached_icon(cache_dir, app_id)
     if cached:
         return cached
-
-    # Negative cache: icon-less apps must not be re-probed on every page load
-    # (172 apps x 1.5s probes saturate the shared executor).
-    safe_name = hashlib.sha256(app_id.encode()).hexdigest()[:24]
-    none_fp = os.path.join(cache_dir, f"{safe_name}.none")
-    try:
-        if os.path.isfile(none_fp) and (time.time() - os.path.getmtime(none_fp)) < 86400:
-            app_name = app.get("name") or "A"
-            return get_fallback_svg(app_name[0] if app_name else "A")
-    except Exception:
-        pass
 
     # Honor explicit icon override (user icon or Docker label_icon) if URL or data:image URI
     icon_override = (app.get("icon") or app.get("label_icon") or "").strip()
@@ -515,3 +541,68 @@ def fetch_or_generate_app_icon(app: Dict[str, Any], cache_dir: str) -> Tuple[byt
     except Exception:
         pass
     return svg_data, mime
+
+
+def _check_cached_or_none(app: Dict[str, Any], cache_dir: str) -> Tuple[Optional[Tuple[bytes, str]], str]:
+    """Return (cached_or_fallback, none_fp) without triggering any network probe."""
+    app_id = app.get("id", "app")
+    cached = get_cached_icon(cache_dir, app_id)
+    safe_name = hashlib.sha256(app_id.encode()).hexdigest()[:24]
+    none_fp = os.path.join(cache_dir, f"{safe_name}.none")
+    if cached:
+        return cached, none_fp
+    # Negative cache: icon-less apps must not be re-probed on every page load.
+    try:
+        if os.path.isfile(none_fp) and (time.time() - os.path.getmtime(none_fp)) < 86400:
+            app_name = app.get("name") or "A"
+            return get_fallback_svg(app_name[0] if app_name else "A"), none_fp
+    except Exception:
+        pass
+    return None, none_fp
+
+
+def _get_or_start_probe_future(
+    app: Dict[str, Any],
+    cache_dir: str,
+) -> Tuple[Optional[Tuple[bytes, str]], Optional[Future]]:
+    cached, none_fp = _check_cached_or_none(app, cache_dir)
+    if cached is not None:
+        return cached, None
+
+    app_id = app.get("id", "app")
+    key = (os.path.abspath(cache_dir), app_id)
+    with _inflight_lock:
+        existing = _inflight_probes.get(key)
+        if existing is not None and not existing.done():
+            return None, existing
+        fut = get_favicon_executor().submit(_probe_and_cache_app_icon, app, cache_dir, none_fp)
+        _inflight_probes[key] = fut
+    fut.add_done_callback(lambda f, k=key: _clear_inflight_probe(k, f))
+    return None, fut
+
+
+def fetch_or_generate_app_icon(app: Dict[str, Any], cache_dir: str) -> Tuple[bytes, str]:
+    """
+    Checks cache -> icon override -> url_override -> host/port (/favicon.ico and HTML <link>) -> fallback SVG.
+    Deduplicates concurrent probes per app_id onto a bounded favicon executor.
+    """
+    if threading.current_thread().name.startswith("portly-favicon"):
+        cached, none_fp = _check_cached_or_none(app, cache_dir)
+        if cached is not None:
+            return cached
+        return _probe_and_cache_app_icon(app, cache_dir, none_fp)
+
+    cached, fut = _get_or_start_probe_future(app, cache_dir)
+    if cached is not None:
+        return cached
+    assert fut is not None
+    return fut.result()
+
+
+async def fetch_or_generate_app_icon_async(app: Dict[str, Any], cache_dir: str) -> Tuple[bytes, str]:
+    """Async entrypoint for FastAPI routes; never occupies the default asyncio thread pool during probes."""
+    cached, fut = await asyncio.to_thread(_get_or_start_probe_future, app, cache_dir)
+    if cached is not None:
+        return cached
+    assert fut is not None
+    return await asyncio.wrap_future(fut)

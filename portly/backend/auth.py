@@ -17,6 +17,9 @@ logger = logging.getLogger("portly.auth")
 
 # Active sessions cache: token -> session dict (authoritative state lives in the DB)
 _sessions: Dict[str, Dict[str, Any]] = {}
+_session_cache_ts: Dict[str, float] = {}
+_cache_epoch: int = 0
+SESSION_CACHE_TTL_SEC = 30.0
 _store: Optional[Store] = None
 _auth_lock = threading.Lock()
 
@@ -42,10 +45,27 @@ IP_MAX_ATTEMPTS = 20
 
 BCRYPT_ROUNDS = 10
 
-# Generated at import so the digest is always valid for this bcrypt build.
-# A hand-written string can be rejected as "invalid salt", silently turning the
-# constant-time guard below into a no-op.
-DUMMY_BCRYPT_HASH = bcrypt.hashpw(b"portly-dummy-password", bcrypt.gensalt(rounds=BCRYPT_ROUNDS)).decode()
+_dummy_bcrypt_hash: Optional[str] = None
+_dummy_bcrypt_lock = threading.Lock()
+
+
+def _get_dummy_bcrypt_hash() -> str:
+    """Lazily generate a valid dummy bcrypt hash on first failed login."""
+    global _dummy_bcrypt_hash
+    if _dummy_bcrypt_hash is None:
+        with _dummy_bcrypt_lock:
+            if _dummy_bcrypt_hash is None:
+                _dummy_bcrypt_hash = bcrypt.hashpw(
+                    b"portly-dummy-password",
+                    bcrypt.gensalt(rounds=BCRYPT_ROUNDS),
+                ).decode()
+    return _dummy_bcrypt_hash
+
+
+def __getattr__(name: str) -> Any:
+    if name == "DUMMY_BCRYPT_HASH":
+        return _get_dummy_bcrypt_hash()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _get_store() -> Store:
@@ -171,7 +191,8 @@ def verify_password(password: str, hashed: str) -> bool:
 def verify_dummy_password(password: str):
     """Executes a bcrypt check against a dummy hash to normalize timing on missing users."""
     try:
-        bcrypt.checkpw(password.encode("utf-8"), DUMMY_BCRYPT_HASH.encode("utf-8"))
+        dummy_hash = globals().get("DUMMY_BCRYPT_HASH") or _get_dummy_bcrypt_hash()
+        bcrypt.checkpw(password.encode("utf-8"), dummy_hash.encode("utf-8"))
     except Exception as e:
         # Never silent: a broken dummy hash would remove the timing guard.
         logger.debug(f"Dummy password verification failed: {e}")
@@ -207,6 +228,7 @@ def create_session(user_id: str, username: str, role: str) -> str:
     }
     with _auth_lock:
         _sessions[token] = sess
+        _session_cache_ts.pop(token, None)
     try:
         _get_store().save_session(token, user_id, username, role, expires_at)
     except Exception as e:
@@ -217,8 +239,28 @@ def create_session(user_id: str, username: str, role: str) -> str:
 def validate_session(token: Optional[str]) -> Optional[Dict[str, Any]]:
     if not token:
         return None
-    # The DB is authoritative: logout, demotion or deletion on any worker is
-    # visible immediately. The in-memory dict is only a local expiry override.
+    now_mono = time.monotonic()
+    now_wall = time.time()
+    expired_hit = False
+    with _auth_lock:
+        local = _sessions.get(token)
+        cached_at = _session_cache_ts.get(token)
+        if local is not None and cached_at is not None and (now_mono - cached_at) < SESSION_CACHE_TTL_SEC:
+            if local.get("expires_at", 0) < now_wall:
+                _sessions.pop(token, None)
+                _session_cache_ts.pop(token, None)
+                expired_hit = True
+            else:
+                return dict(local)
+        epoch_before = _cache_epoch
+
+    if expired_hit:
+        try:
+            _get_store().delete_session(token)
+        except Exception:
+            pass
+        return None
+
     try:
         db_sess = _get_store().get_session(token)
     except Exception:
@@ -226,15 +268,16 @@ def validate_session(token: Optional[str]) -> Optional[Dict[str, Any]]:
     with _auth_lock:
         local = _sessions.get(token)
     if not db_sess:
-        if local:
-            with _auth_lock:
-                _sessions.pop(token, None)
-        return None
-    sess = dict(db_sess)
-    now = time.time()
-    if (local and now > local["expires_at"]) or now > sess["expires_at"]:
         with _auth_lock:
             _sessions.pop(token, None)
+            _session_cache_ts.pop(token, None)
+        return None
+    sess = dict(db_sess)
+    now_wall = time.time()
+    if (local and now_wall > local["expires_at"]) or now_wall > sess["expires_at"]:
+        with _auth_lock:
+            _sessions.pop(token, None)
+            _session_cache_ts.pop(token, None)
         try:
             _get_store().delete_session(token)
         except Exception:
@@ -248,14 +291,20 @@ def validate_session(token: Optional[str]) -> Optional[Dict[str, Any]]:
             sess["username"] = user["username"]
     except Exception:
         pass
+    now_mono = time.monotonic()
     with _auth_lock:
-        _sessions[token] = sess
-    return sess
+        if _cache_epoch == epoch_before:
+            _sessions[token] = sess
+            _session_cache_ts[token] = now_mono
+    return dict(sess)
 
 
 def revoke_session(token: str):
+    global _cache_epoch
     with _auth_lock:
         _sessions.pop(token, None)
+        _session_cache_ts.pop(token, None)
+        _cache_epoch += 1
     try:
         _get_store().delete_session(token)
     except Exception:
@@ -264,24 +313,63 @@ def revoke_session(token: str):
 
 def revoke_all_sessions(user_id: str):
     """Revokes all active sessions for a user across memory and database."""
+    global _cache_epoch
     with _auth_lock:
         tokens_to_drop = [t for t, s in _sessions.items() if s.get("user_id") == user_id]
         for t in tokens_to_drop:
             _sessions.pop(t, None)
+            _session_cache_ts.pop(t, None)
+        _cache_epoch += 1
     try:
         _get_store().delete_user_sessions(user_id)
     except Exception:
         pass
 
 
+def revoke_user_sessions(user_id: str):
+    """Alias for revoke_all_sessions."""
+    revoke_all_sessions(user_id)
+
+
 def prune_expired_sessions():
+    global _cache_epoch
     now = time.time()
     with _auth_lock:
         expired = [t for t, s in _sessions.items() if s.get("expires_at", 0) < now]
         for t in expired:
             _sessions.pop(t, None)
+            _session_cache_ts.pop(t, None)
+        _cache_epoch += 1
     try:
         _get_store().prune_expired_sessions()
     except Exception:
         pass
+
+
+class AuthManager:
+    """Facade over module-level session management with 30s TTL read caching."""
+
+    @staticmethod
+    def create_session(user_id: str, username: str, role: str) -> str:
+        return create_session(user_id, username, role)
+
+    @staticmethod
+    def validate_session(token: Optional[str]) -> Optional[Dict[str, Any]]:
+        return validate_session(token)
+
+    @staticmethod
+    def revoke_session(token: str) -> None:
+        revoke_session(token)
+
+    @staticmethod
+    def revoke_user_sessions(user_id: str) -> None:
+        revoke_all_sessions(user_id)
+
+    @staticmethod
+    def revoke_all_sessions(user_id: str) -> None:
+        revoke_all_sessions(user_id)
+
+    @staticmethod
+    def prune_expired_sessions() -> None:
+        prune_expired_sessions()
 
