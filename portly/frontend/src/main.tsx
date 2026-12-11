@@ -6,6 +6,11 @@ import { AuthGate } from './components/AuthGate';
 import './styles/tokens.css';
 import './styles/style.css';
 import './styles/app.css';
+import './styles/base.css';
+import './styles/shell.css';
+import './styles/components.css';
+import './styles/views.css';
+import './styles/overlays.css';
 
 if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
   window.addEventListener('load', () => {
