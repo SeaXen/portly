@@ -23,7 +23,7 @@ export interface AppDetailDrawerProps {
   safeMode: boolean;
   readOnly?: boolean;
   onRefreshApps: () => void;
-  onUnlockAndRun?: (action: () => void | Promise<void>, label?: string) => void | Promise<void>;
+  onUnlockAndRun?: (label: string, action: () => void | Promise<void>) => void | Promise<void>;
   onAdoptApp?: (app: AppItem) => void;
   onTogglePin?: (app: AppItem) => void | Promise<void>;
 }
@@ -104,7 +104,7 @@ export const AppDetailDrawer: React.FC<AppDetailDrawerProps> = ({
     if (!pending) return;
     setPendingSafeAction(null);
     if (onUnlockAndRun) {
-      await onUnlockAndRun(pending.run, pending.label);
+      await onUnlockAndRun(pending.label, pending.run);
       return;
     }
     try {
@@ -190,7 +190,7 @@ export const AppDetailDrawer: React.FC<AppDetailDrawerProps> = ({
   };
 
   const displayApp = detail?.app ? { ...app, ...detail.app } : app;
-  const hasCustomUpdate = Boolean((displayApp as any).update_cmd) && displayApp.id.startsWith('custom:');
+  const hasCustomUpdate = Boolean(displayApp.update_cmd) && displayApp.id.startsWith('custom:');
 
   return (
     <div

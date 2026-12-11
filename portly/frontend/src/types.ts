@@ -38,6 +38,8 @@ export interface AppItem {
   health_interval?: number;
   start_cmd?: string;
   stop_cmd?: string;
+  update_cmd?: string;
+  start_on_boot?: boolean;
   workdir?: string;
   log_file?: string;
   icon?: string;

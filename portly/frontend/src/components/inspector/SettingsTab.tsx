@@ -48,6 +48,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [port, setPort] = useState<number>(mergedApp.port || 3000);
   const [startCmd, setStartCmd] = useState(mergedApp.start_cmd || '');
   const [stopCmd, setStopCmd] = useState(mergedApp.stop_cmd || '');
+  const [updateCmd, setUpdateCmd] = useState(mergedApp.update_cmd || '');
+  const [startOnBoot, setStartOnBoot] = useState<boolean>(Boolean(mergedApp.start_on_boot));
   const [workdir, setWorkdir] = useState(mergedApp.workdir || '');
   const [logFile, setLogFile] = useState(mergedApp.log_file || '');
   const [healthPath, setHealthPath] = useState(mergedApp.health_path ?? '/health');
@@ -79,6 +81,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setPort(mergedApp.port || 3000);
     setStartCmd(mergedApp.start_cmd || '');
     setStopCmd(mergedApp.stop_cmd || '');
+    setUpdateCmd(mergedApp.update_cmd || '');
+    setStartOnBoot(Boolean(mergedApp.start_on_boot));
     setWorkdir(mergedApp.workdir || '');
     setLogFile(mergedApp.log_file || '');
     setHealthPath(mergedApp.health_path ?? '/health');
@@ -103,6 +107,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     mergedApp.port,
     mergedApp.start_cmd,
     mergedApp.stop_cmd,
+    mergedApp.update_cmd,
+    mergedApp.start_on_boot,
     mergedApp.workdir,
     mergedApp.log_file,
     mergedApp.health_path,
@@ -163,9 +169,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         health_interval: healthInterval,
         start_cmd: startCmd.trim() || undefined,
         stop_cmd: stopCmd.trim() || undefined,
+        update_cmd: updateCmd.trim() || undefined,
+        start_on_boot: startOnBoot,
         workdir: workdir.trim() || undefined,
         log_file: logFile.trim() || undefined,
         expected_status: expectedStatus.trim() || '200,204,301,302',
+        custom_headers: mergedApp.custom_headers || {},
         env: envObj,
       });
       success('Custom app configuration updated.');
@@ -435,19 +444,46 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           </div>
 
-          <div className="field-group">
-            <label htmlFor="settings-expected-status" className="field-label">
-              Expected HTTP Status Codes
-            </label>
-            <input
-              id="settings-expected-status"
-              type="text"
-              className="input mono-num"
-              disabled={readOnly}
-              value={expectedStatus}
-              onChange={(e) => setExpectedStatus(e.target.value)}
-            />
+          <div className="form-grid-2">
+            <div className="field-group">
+              <label htmlFor="settings-expected-status" className="field-label">
+                Expected HTTP Status Codes
+              </label>
+              <input
+                id="settings-expected-status"
+                type="text"
+                className="input mono-num"
+                disabled={readOnly}
+                value={expectedStatus}
+                onChange={(e) => setExpectedStatus(e.target.value)}
+              />
+            </div>
+            <div className="field-group">
+              <label htmlFor="settings-update-cmd" className="field-label">
+                Update Command
+              </label>
+              <input
+                id="settings-update-cmd"
+                type="text"
+                className="input mono-num"
+                disabled={readOnly}
+                placeholder="git pull && npm run build"
+                value={updateCmd}
+                onChange={(e) => setUpdateCmd(e.target.value)}
+              />
+            </div>
           </div>
+
+          <label className="status-pill" style={{ cursor: readOnly ? 'not-allowed' : 'pointer' }}>
+            <input
+              type="checkbox"
+              className="checkbox"
+              disabled={readOnly}
+              checked={startOnBoot}
+              onChange={(e) => setStartOnBoot(e.target.checked)}
+            />
+            <span>Start on boot</span>
+          </label>
 
           <div className="field-group">
             <div className="inspector-section-header">

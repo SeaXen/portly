@@ -183,8 +183,12 @@ export const api = {
     return request(`/apps/${encodeURIComponent(appId)}/restart`, { method: 'POST' });
   },
 
-  async getAppLogs(appId: string, tail: number = 300): Promise<{ lines: string[]; count: number }> {
-    return request(`/apps/${encodeURIComponent(appId)}/logs?tail=${tail}`);
+  async getAppLogs(
+    appId: string,
+    tail: number = 300,
+    signal?: AbortSignal,
+  ): Promise<{ lines: string[]; count: number }> {
+    return request(`/apps/${encodeURIComponent(appId)}/logs?tail=${tail}`, { signal });
   },
 
   // Port change & checking

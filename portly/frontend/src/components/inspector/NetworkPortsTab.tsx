@@ -16,6 +16,11 @@ export interface NetworkPortsTabProps {
   onClose: () => void;
 }
 
+const normalizeBind = (bind?: string): string => {
+  if (!bind || bind === 'localhost') return bind === 'localhost' ? '127.0.0.1' : '0.0.0.0';
+  return bind;
+};
+
 export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
   app,
   detail,
@@ -29,7 +34,7 @@ export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
 
   // Single port & bind editor
   const [targetPort, setTargetPort] = useState<number>(app.port || 3000);
-  const [targetBind, setTargetBind] = useState<string>(app.bind || '0.0.0.0');
+  const [targetBind, setTargetBind] = useState<string>(() => normalizeBind(app.bind));
   const [portAvail, setPortAvail] = useState<{ free: boolean; used_by: string } | null>(null);
   const [portChecking, setPortChecking] = useState(false);
   const [portChanging, setPortChanging] = useState(false);
@@ -65,7 +70,7 @@ export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
   // Sync state when app changes
   useEffect(() => {
     setTargetPort(app.port || 3000);
-    setTargetBind(app.bind || '0.0.0.0');
+    setTargetBind(normalizeBind(app.bind));
     setTunnelUrl(app.url_override || '');
     setProxyDomain(`${app.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}.local`);
   }, [app.id, app.port, app.bind, app.url_override, app.name]);
@@ -77,7 +82,7 @@ export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
       const list: Array<{ container_port: string; host_port: number; bind: string }> = [];
       Object.entries(inspectPorts).forEach(([cp, maps]: [string, any]) => {
         const hp = maps && maps.length > 0 ? parseInt(maps[0].HostPort, 10) || 0 : 0;
-        const b = maps && maps.length > 0 ? maps[0].HostIp || '0.0.0.0' : '0.0.0.0';
+        const b = normalizeBind(maps && maps.length > 0 ? maps[0].HostIp : undefined);
         list.push({ container_port: cp, host_port: hp, bind: b });
       });
       if (list.length > 0) {
@@ -90,7 +95,7 @@ export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
         {
           container_port: `${app.port}/${app.proto || 'tcp'}`,
           host_port: app.port,
-          bind: app.bind || '0.0.0.0',
+          bind: normalizeBind(app.bind),
         },
       ]);
     } else {
@@ -176,9 +181,11 @@ export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
     }
   };
 
-  const isBindOnlyEdit = targetPort === app.port && targetBind !== app.bind;
+  const normalizedAppBind = normalizeBind(app.bind);
+  const isBindOnlyEdit = targetPort === app.port && targetBind !== normalizedAppBind;
   const canApplySinglePort =
     !readOnly &&
+    !portChecking &&
     !portChanging &&
     app.source !== 'host' &&
     targetPort > 0 &&
@@ -310,7 +317,11 @@ export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
           </div>
         </div>
 
-        {portAvail && (
+        {portChecking ? (
+          <div aria-live="polite" className="inspector-banner">
+            <span>Checking port availability…</span>
+          </div>
+        ) : portAvail ? (
           <div
             aria-live="polite"
             className={`inspector-banner ${
@@ -322,16 +333,14 @@ export const NetworkPortsTab: React.FC<NetworkPortsTabProps> = ({
                 name={portAvail.free || isBindOnlyEdit ? 'check' : 'x'}
                 size={13}
               />{' '}
-              {portChecking
-                ? 'Checking port availability…'
-                : isBindOnlyEdit
-                ? `Bind-only change on :${targetPort} (${app.bind} → ${targetBind}).`
+              {isBindOnlyEdit
+                ? `Bind-only change on :${targetPort} (${normalizedAppBind} → ${targetBind}).`
                 : portAvail.free
                 ? `Port ${targetPort} is available to bind.`
                 : `Port ${targetPort} conflict: ${portAvail.used_by}`}
             </span>
           </div>
-        )}
+        ) : null}
 
         {app.source === 'host' && (
           <div className="inspector-banner is-warning" role="note">

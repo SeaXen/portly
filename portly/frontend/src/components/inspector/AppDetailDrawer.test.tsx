@@ -405,4 +405,139 @@ describe('AppDetailDrawer & AddAppModal (Task 13)', () => {
     fireEvent.click(screen.getByRole('button', { name: /From Docker/i }));
     expect(screen.getByText(/All running containers already have published ports/i)).toBeTruthy();
   });
+
+  it('preserves start_on_boot, update_cmd, custom_headers, and masked env secrets in SettingsTab', async () => {
+    const richCustomApp: AppItem = {
+      ...baseCustomApp,
+      start_on_boot: true,
+      update_cmd: 'git pull && npm run build',
+      custom_headers: { 'X-Api-Key': '********' },
+      env: { API_SECRET: '********', NODE_ENV: 'production' },
+    };
+    mockedApi.getAppDetail.mockResolvedValue({
+      app: richCustomApp,
+      health: { status: 'up', ok: true, latency_ms: 14, code: 200 },
+      health_history: [],
+      docker_inspect: null,
+    });
+    mockedApi.saveCustomApp.mockResolvedValue(richCustomApp);
+
+    render(
+      <div id="portly-app-root">
+        <ToastProvider>
+          <AppDetailDrawer
+            app={richCustomApp}
+            initialTab="settings"
+            onClose={vi.fn()}
+            categories={categories}
+            safeMode={false}
+            onRefreshApps={vi.fn()}
+          />
+        </ToastProvider>
+      </div>,
+    );
+
+    const saveCustomBtn = await screen.findByRole('button', { name: /Save Custom Configuration/i });
+    fireEvent.click(saveCustomBtn);
+
+    await waitFor(() => {
+      expect(mockedApi.saveCustomApp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'custom:my-service',
+          start_on_boot: true,
+          update_cmd: 'git pull && npm run build',
+          custom_headers: { 'X-Api-Key': '********' },
+          env: { API_SECRET: '********', NODE_ENV: 'production' },
+        }),
+      );
+    });
+  });
+
+  it('invokes onUnlockAndRun(label, action) when Safe Mode blocks lifecycle actions', async () => {
+    const onUnlockAndRun = vi.fn(async (_label, action) => {
+      await action();
+    });
+    mockedApi.restartApp.mockResolvedValue({ status: 'ok' });
+
+    render(
+      <div id="portly-app-root">
+        <ToastProvider>
+          <AppDetailDrawer
+            app={baseCustomApp}
+            initialTab="overview"
+            onClose={vi.fn()}
+            categories={categories}
+            safeMode={true}
+            onUnlockAndRun={onUnlockAndRun}
+            onRefreshApps={vi.fn()}
+          />
+        </ToastProvider>
+      </div>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+    const unlockBtn = await screen.findByRole('button', { name: /Unlock Safe Mode \(5m\) & Proceed/i });
+    fireEvent.click(unlockBtn);
+
+    await waitFor(() => {
+      expect(onUnlockAndRun).toHaveBeenCalledTimes(1);
+      expect(typeof onUnlockAndRun.mock.calls[0][0]).toBe('string');
+      expect(typeof onUnlockAndRun.mock.calls[0][1]).toBe('function');
+      expect(mockedApi.restartApp).toHaveBeenCalledWith('custom:my-service');
+    });
+  });
+
+  it('shows neutral checking banner during port debounce, normalizes localhost bind, and aborts logs on unmount', async () => {
+    const appWithLocalhostBind: AppItem = {
+      ...baseCustomApp,
+      bind: 'localhost',
+    };
+    mockedApi.getAppDetail.mockResolvedValue({
+      app: appWithLocalhostBind,
+      health: { status: 'up', ok: true, latency_ms: 10, code: 200 },
+      health_history: [],
+      docker_inspect: null,
+    });
+
+    const { container, unmount } = render(
+      <div id="portly-app-root">
+        <ToastProvider>
+          <AppDetailDrawer
+            app={appWithLocalhostBind}
+            initialTab="network"
+            onClose={vi.fn()}
+            categories={categories}
+            safeMode={false}
+            onRefreshApps={vi.fn()}
+          />
+        </ToastProvider>
+      </div>,
+    );
+
+    const bindSelect = (await screen.findByLabelText(/Bind Address/i)) as HTMLSelectElement;
+    expect(bindSelect.value).toBe('127.0.0.1');
+
+    vi.useFakeTimers();
+    const portInput = screen.getByLabelText(/New Host Port/i);
+    fireEvent.change(portInput, { target: { value: '4200' } });
+
+    const checkingBanner = screen.getByText(/Checking port availability…/i).closest('.inspector-banner');
+    expect(checkingBanner).toBeTruthy();
+    expect(checkingBanner?.classList.contains('is-success')).toBe(false);
+    expect(checkingBanner?.classList.contains('is-danger')).toBe(false);
+    expect(container.querySelector('.inspector-banner.is-success')).toBeNull();
+    vi.useRealTimers();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Logs & Terminal/i }));
+    await waitFor(() => {
+      expect(mockedApi.getAppLogs).toHaveBeenCalled();
+    });
+    const lastCall = mockedApi.getAppLogs.mock.calls[mockedApi.getAppLogs.mock.calls.length - 1];
+    const signal = lastCall[2] as AbortSignal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal.aborted).toBe(false);
+
+    unmount();
+    expect(signal.aborted).toBe(true);
+  });
 });

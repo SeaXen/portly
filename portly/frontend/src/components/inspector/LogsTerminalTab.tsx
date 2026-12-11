@@ -39,11 +39,10 @@ export const LogsTerminalTab: React.FC<LogsTerminalTabProps> = ({
   const loadLogs = useCallback(async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
-    abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
     try {
-      const res = await api.getAppLogs(app.id, 500);
+      const res = await api.getAppLogs(app.id, 500, controller.signal);
       if (!controller.signal.aborted) {
         setLogs(res.lines || []);
       }
@@ -52,7 +51,9 @@ export const LogsTerminalTab: React.FC<LogsTerminalTabProps> = ({
         setLogs(['Failed to fetch logs.']);
       }
     } finally {
-      inFlightRef.current = false;
+      if (abortControllerRef.current === controller) {
+        inFlightRef.current = false;
+      }
     }
   }, [app.id]);
 
@@ -65,11 +66,17 @@ export const LogsTerminalTab: React.FC<LogsTerminalTabProps> = ({
   }, [loadLogs]);
 
   useEffect(() => {
-    if (!autoFollow) return;
+    if (!autoFollow) {
+      return;
+    }
     const interval = setInterval(() => {
       void loadLogs();
     }, 2500);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      abortControllerRef.current?.abort();
+      inFlightRef.current = false;
+    };
   }, [autoFollow, loadLogs]);
 
   useEffect(() => {
