@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from portly.backend.categories import categorize_app
 from portly.backend.identity import annotate_identity
 from portly.backend.system_ports import is_system_port, parse_extra_system_ports
+from portly.backend.webprobe import get_shared_web_probe, probe_target_for_app
 from portly.backend.discovery.docker_src import discover_docker_containers, is_docker_available
 from portly.backend.discovery.host import discover_host_ports
 from portly.backend.health import format_host_for_url
@@ -393,10 +394,18 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
         final_apps.append(final_app)
 
     annotate_identity(final_apps)
+    wp = get_shared_web_probe()
     extra_sys = parse_extra_system_ports(
         store.get_setting("system_ports_extra", "") if store and hasattr(store, "get_setting") else ""
     )
     for app in final_apps:
         app.pop("has_name_override", None)
+        if (app.get("port") or 0) <= 0 or (app.get("proto") or "tcp").lower() != "tcp":
+            app["is_web"] = False
+        elif app.get("has_custom_url") or (app.get("source") == "custom" and app.get("health_path")):
+            app["is_web"] = True
+        else:
+            target = probe_target_for_app(app)
+            app["is_web"] = wp.cached(*target) if target else None
         app["is_system_port"] = is_system_port(app, extra=extra_sys)
     return final_apps, conflicts

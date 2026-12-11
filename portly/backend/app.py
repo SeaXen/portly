@@ -12,7 +12,7 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Header, Query, Request, Response, status
@@ -42,6 +42,7 @@ from portly.backend.notifications import detect_changes, send_webhook_sync
 from portly.backend.ports import check_port_availability, check_preflight_collisions, plan_port_change, suggest_free_ports
 from portly.backend.stats import collect_snapshot, get_current_stats, get_detailed_system_stats
 from portly.backend.store import Store, DEFAULT_DATA_DIR
+from portly.backend.webprobe import get_shared_web_probe, probe_target_for_app
 
 logger = logging.getLogger("portly.app")
 _main_event_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -1289,6 +1290,24 @@ async def poll_health_and_tls_once(
                             updated_item["tls_expired"] = bool(res.get("expired", False))
                             _cached_apps[idx] = updated_item
                             break
+
+    # Probe up to 8 un-probed local listening TCP ports per cycle for is_web classification
+    wp = get_shared_web_probe()
+    unprobed: List[Tuple[str, int]] = []
+    seen_targets: Set[Tuple[str, int]] = set()
+    for item in list(_cached_apps):
+        if item.get("status") not in ("up", "conflict"):
+            continue
+        target = probe_target_for_app(item)
+        if not target or target in seen_targets:
+            continue
+        seen_targets.add(target)
+        if wp.cached(*target) is None:
+            unprobed.append(target)
+            if len(unprobed) >= 8:
+                break
+    if unprobed:
+        await asyncio.gather(*(wp.probe(h, p) for h, p in unprobed))
 
 
 @app.get("/api/apps/{app_id:path}/proxy-config")
