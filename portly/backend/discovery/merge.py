@@ -1,15 +1,51 @@
 """Merges and unifies host processes, Docker containers, and custom apps."""
 
+import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from portly.backend.categories import categorize_app
 from portly.backend.discovery.docker_src import discover_docker_containers, is_docker_available
 from portly.backend.discovery.host import discover_host_ports
+from portly.backend.health import format_host_for_url
 from portly.backend.store import Store
 
 
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0", "::", "")
+_tls_cache: Dict[str, Dict[str, Any]] = {}
+_tls_cache_lock = threading.Lock()
+
+
+def update_tls_cache(app_id: str, tls_info: Optional[Dict[str, Any]]) -> None:
+    """Cache real inspected TLS certificate status for app_id, or clear stale data when invalid."""
+    if not app_id:
+        return
+    with _tls_cache_lock:
+        if (
+            isinstance(tls_info, dict)
+            and tls_info.get("is_tls")
+            and not tls_info.get("error")
+            and tls_info.get("days_remaining") is not None
+        ):
+            _tls_cache[app_id] = {
+                "tls_days_remaining": int(tls_info["days_remaining"]),
+                "tls_expired": bool(tls_info.get("expired", False)),
+            }
+        else:
+            _tls_cache.pop(app_id, None)
+
+
+def get_cached_tls(app_id: str) -> Optional[Dict[str, Any]]:
+    """Return cached TLS status dict for app_id without performing network I/O."""
+    with _tls_cache_lock:
+        entry = _tls_cache.get(app_id)
+        return dict(entry) if entry else None
+
+
+def clear_tls_cache() -> None:
+    """Clear the in-memory TLS status cache."""
+    with _tls_cache_lock:
+        _tls_cache.clear()
 
 
 def _is_local_host(host: Optional[str]) -> bool:
@@ -238,24 +274,37 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
         port = item.get("port", 0)
         bind = item.get("bind", "127.0.0.1")
         item_host = (item.get("host") or "").strip()
+        item_host_bare = item_host.strip("[]").lower()
+        bind_bare = (bind or "").strip().strip("[]").lower()
         has_custom_url = bool(url_override)
+        has_tls = bool(item.get("has_tls") or port in (443, 8443))
+        scheme = "https" if has_tls else "http"
+
         if url_override:
             open_url = url_override
         elif port <= 0:
             open_url = ""
         elif item_host and not _is_local_host(item_host):
-            url_host = f"[{item_host}]" if ":" in item_host and not item_host.startswith("[") else item_host
-            open_url = f"http://{url_host}:{port}"
+            open_url = f"{scheme}://{format_host_for_url(item_host)}:{port}"
         elif public_host:
-            open_url = f"http://{public_host}:{port}"
-        elif bind in ("127.0.0.1", "0.0.0.0", "::", "::1", None, ""):
-            open_url = f"http://localhost:{port}"
+            open_url = f"{scheme}://{format_host_for_url(public_host)}:{port}"
+        elif item_host_bare == "::1" or bind_bare == "::1":
+            open_url = f"{scheme}://[::1]:{port}"
+        elif bind_bare in ("127.0.0.1", "0.0.0.0", "::", "", "none"):
+            open_url = f"{scheme}://localhost:{port}"
         else:
-            open_url = f"http://{bind}:{port}"
+            open_url = f"{scheme}://{format_host_for_url(bind)}:{port}"
 
         # Local only badge if bound strictly to 127.0.0.1
         local_only = (bind == "127.0.0.1")
-        has_tls = bool(item.get("has_tls") or port in (443, 8443))
+
+        cached_tls = get_cached_tls(app_id) if has_tls else None
+        tls_days = item.get("tls_days_remaining")
+        if tls_days is None and cached_tls:
+            tls_days = cached_tls.get("tls_days_remaining")
+        tls_exp = item.get("tls_expired")
+        if tls_exp is None and cached_tls:
+            tls_exp = cached_tls.get("tls_expired")
 
         final_app = {
             **item,
@@ -275,9 +324,11 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
             "has_custom_url": has_custom_url,
             "local_only": local_only,
             "has_tls": has_tls,
-            "tls_days_remaining": item.get("tls_days_remaining"),
-            "tls_expired": item.get("tls_expired"),
         }
+        if tls_days is not None:
+            final_app["tls_days_remaining"] = tls_days
+        if tls_exp is not None:
+            final_app["tls_expired"] = tls_exp
         final_apps.append(final_app)
 
     return final_apps, conflicts

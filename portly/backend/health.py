@@ -1,16 +1,70 @@
-"""Health checking service for HTTP and TCP endpoints with SSRF guards and degraded state detection."""
+"""Health checking service for HTTP/HTTPS and TCP endpoints with SSRF guards and degraded state detection."""
 
 import ipaddress
 import logging
+import os
 import socket
+import ssl
 import time
 from typing import Any, Dict, Optional, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 logger = logging.getLogger("portly.health")
 
 _IPV6_ULA = ipaddress.ip_network("fc00::/7")
+_WILDCARD_HOSTS = ("0.0.0.0", "::", "")
+
+
+def unbracket_host(host: Optional[str]) -> str:
+    """Strip surrounding IPv6 square brackets from a host string."""
+    clean = (host or "").strip()
+    if clean.startswith("[") and clean.endswith("]"):
+        return clean[1:-1].strip()
+    return clean
+
+
+def resolve_app_scheme(app: Dict[str, Any]) -> str:
+    """Determine whether an app should be probed over https or http."""
+    port = app.get("port") or 0
+    url_override = str(app.get("url_override") or "").strip().lower()
+    has_tls_flag = app.get("has_tls")
+    explicit_scheme = str(app.get("scheme") or "").strip().lower()
+    is_https = (
+        explicit_scheme == "https"
+        or bool(has_tls_flag)
+        or (has_tls_flag is None and port in (443, 8443))
+        or url_override.startswith("https://")
+    )
+    return "https" if is_https else "http"
+
+
+def format_host_for_url(host: str) -> str:
+    """Bracket bare IPv6 literals for URL formatting while preserving already-bracketed hosts."""
+    clean = (host or "").strip()
+    if not clean:
+        return ""
+    if clean.startswith("[") and clean.endswith("]"):
+        return clean
+    try:
+        ip = ipaddress.ip_address(clean.split("%", 1)[0])
+        if isinstance(ip, ipaddress.IPv6Address):
+            return f"[{clean}]"
+    except ValueError:
+        pass
+    return clean
+
+
+def build_tls_context(verify_tls: Optional[bool] = None) -> ssl.SSLContext:
+    """Build an SSLContext that permits local/self-signed certs unless PORTLY_VERIFY_TLS is enabled."""
+    if verify_tls is None:
+        verify_tls = os.getenv("PORTLY_VERIFY_TLS", "").strip().lower() in ("1", "true", "yes")
+    ctx = ssl.create_default_context()
+    if not verify_tls:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
 
 
 def _blocked_health_ip(ip) -> bool:
@@ -30,9 +84,9 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 def _is_safe_health_host(host: str) -> bool:
     """Verifies that host does not target cloud metadata or link-local addresses."""
-    if not host:
+    lower_host = unbracket_host(host).lower()
+    if not lower_host:
         return False
-    lower_host = host.lower().strip()
     if lower_host in ("169.254.169.254", "metadata.google.internal", "metadata", "instance-data"):
         return False
     try:
@@ -56,13 +110,14 @@ def _is_safe_health_host(host: str) -> bool:
 
 def check_tcp_port(host: str, port: int, timeout: float = 1.5) -> Tuple[bool, float]:
     """Attempts a TCP connection to host:port and returns (success, latency_ms)."""
-    if not _is_safe_health_host(host):
+    target_host = unbracket_host(host)
+    if not _is_safe_health_host(target_host):
         return False, 0.0
 
     t0 = time.perf_counter()
     try:
         # create_connection resolves both IPv4 and IPv6, unlike an AF_INET-only socket
-        sock = socket.create_connection((host, port), timeout=timeout)
+        sock = socket.create_connection((target_host, port), timeout=timeout)
         latency = (time.perf_counter() - t0) * 1000.0
         sock.close()
         return True, round(latency, 1)
@@ -75,8 +130,15 @@ def check_http_endpoint(
     timeout: float = 2.0,
     expected_status: Optional[str] = None,
     custom_headers: Optional[Dict[str, str]] = None,
+    verify_tls: Optional[bool] = None,
 ) -> Tuple[bool, int, float]:
-    """Attempts an HTTP GET request to url and returns (success, status_code, latency_ms)."""
+    """Attempts an HTTP/HTTPS GET request to url and returns (success, status_code, latency_ms)."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False, 0, 0.0
+    if not _is_safe_health_host(parsed.hostname):
+        return False, 403, 0.0
+
     t0 = time.perf_counter()
     headers = {"User-Agent": "Portly-HealthCheck/1.0"}
     if custom_headers and isinstance(custom_headers, dict):
@@ -95,7 +157,10 @@ def check_http_endpoint(
         headers=headers
     )
     try:
-        opener = urllib.request.build_opener(_NoRedirectHandler)
+        handlers: list = [_NoRedirectHandler]
+        if parsed.scheme == "https":
+            handlers.append(urllib.request.HTTPSHandler(context=build_tls_context(verify_tls)))
+        opener = urllib.request.build_opener(*handlers)
         with opener.open(req, timeout=timeout) as response:
             latency = (time.perf_counter() - t0) * 1000.0
             if allowed_codes:
@@ -112,27 +177,48 @@ def check_http_endpoint(
         return False, 0, 0.0
 
 
+def _resolve_health_host(app: Dict[str, Any]) -> str:
+    for key in ("host", "bind"):
+        bare = unbracket_host(app.get(key))
+        if bare and bare not in _WILDCARD_HOSTS:
+            return bare
+    return "127.0.0.1"
+
+
 def check_app_health(app: Dict[str, Any]) -> Dict[str, Any]:
     """Performs appropriate health check for an app, correctly identifying up, degraded, and down states."""
-    host = app.get("host") or (app.get("bind") if app.get("bind") not in ("0.0.0.0", "::", None) else "127.0.0.1")
+    host = _resolve_health_host(app)
     port = app.get("port")
     health_path = app.get("health_path")
     expected_status = app.get("expected_status")
     custom_headers = app.get("custom_headers")
+    url_override = str(app.get("url_override") or "").strip()
 
     if not port or port <= 0:
+        if url_override.lower().startswith(("http://", "https://")):
+            ok, code, lat = check_http_endpoint(
+                url_override,
+                expected_status=expected_status,
+                custom_headers=custom_headers,
+            )
+            if code == 403 and not ok:
+                return {"status": "down", "ok": False, "latency_ms": 0.0, "code": 403, "error": "Blocked link-local address"}
+            return {"status": "up" if ok else "down", "ok": ok, "latency_ms": lat, "code": code}
         return {"status": "down", "ok": False, "latency_ms": 0.0, "code": 0}
 
     if not _is_safe_health_host(host):
         return {"status": "down", "ok": False, "latency_ms": 0.0, "code": 403, "error": "Blocked link-local address"}
 
-    # If health_path is configured and valid, HTTP check is decisive
+    scheme = resolve_app_scheme(app)
+
+    # If health_path is configured and valid, HTTP/HTTPS check is decisive
     if health_path and health_path.startswith("/"):
-        http_url = f"http://{host}:{port}{health_path}"
+        url_host = format_host_for_url(host)
+        probe_url = f"{scheme}://{url_host}:{port}{health_path}"
         ok, code, lat = check_http_endpoint(
-            http_url,
+            probe_url,
             expected_status=expected_status,
-            custom_headers=custom_headers
+            custom_headers=custom_headers,
         )
         if ok:
             return {"status": "up", "ok": True, "latency_ms": lat, "code": code}
@@ -145,7 +231,7 @@ def check_app_health(app: Dict[str, Any]) -> Dict[str, Any]:
                 "ok": False,
                 "latency_ms": lat or tcp_lat,
                 "code": code,
-                "message": f"TCP port is listening, but HTTP health check returned status {code or 'error'}"
+                "message": f"TCP port is listening, but {scheme.upper()} health check returned status {code or 'error'}"
             }
         else:
             return {

@@ -1,6 +1,8 @@
 """Automatic Favicon and App Icon Fetcher with SSRF, private network safeguards, and SVG sanitization."""
 
+import base64
 import hashlib
+from html.parser import HTMLParser
 import ipaddress
 import logging
 import os
@@ -9,7 +11,10 @@ import socket
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from portly.backend.health import build_tls_context, format_host_for_url, resolve_app_scheme, unbracket_host
+from portly.backend.store import DEFAULT_DATA_DIR
 
 logger = logging.getLogger("portly.favicon")
 
@@ -28,11 +33,25 @@ BLOCKED_IP_RANGES = [
     ipaddress.ip_network("::/128"),          # Unspecified
 ]
 
+_BLOCKED_HOSTNAMES = ("169.254.169.254", "metadata.google.internal", "metadata", "instance-data")
+_CACHE_EXTENSIONS = (".ico", ".png", ".svg", ".webp", ".jpg", ".jpeg", ".gif")
+_ALLOWED_DATA_IMAGE_SUBTYPES = {
+    "png": "image/png",
+    "x-icon": "image/x-icon",
+    "vnd.microsoft.icon": "image/x-icon",
+    "jpeg": "image/jpeg",
+    "jpg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "svg+xml": "image/svg+xml",
+}
+
 
 def is_safe_target_ip(ip_str: str) -> bool:
     """Verifies that an IP is not in a forbidden metadata or multicast range."""
     try:
-        ip = ipaddress.ip_address(ip_str)
+        clean = unbracket_host(ip_str).split("%", 1)[0]
+        ip = ipaddress.ip_address(clean)
         for blocked in BLOCKED_IP_RANGES:
             if ip in blocked:
                 return False
@@ -43,11 +62,14 @@ def is_safe_target_ip(ip_str: str) -> bool:
 
 def resolve_and_check_host(host: str) -> Tuple[bool, str]:
     """Resolves hostname to IP and verifies that it is safe to probe."""
-    if host in ("localhost", "127.0.0.1", "::1"):
-        return True, "127.0.0.1"
+    clean_host = unbracket_host(host).lower()
+    if not clean_host or clean_host in _BLOCKED_HOSTNAMES:
+        return False, ""
+    if clean_host in ("localhost", "127.0.0.1", "::1"):
+        return True, "::1" if clean_host == "::1" else "127.0.0.1"
 
     try:
-        addr_info = socket.getaddrinfo(host, None)
+        addr_info = socket.getaddrinfo(clean_host, None)
         if not addr_info:
             return False, ""
         # Every record must be safe: urllib may connect to any of them, not
@@ -70,6 +92,13 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         if not safe:
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_safe_opener(verify_tls: Optional[bool] = None) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(
+        SafeRedirectHandler(),
+        urllib.request.HTTPSHandler(context=build_tls_context(verify_tls)),
+    )
 
 
 def sanitize_svg(data: Union[bytes, str]) -> Union[bytes, str]:
@@ -114,7 +143,103 @@ def detect_image_type(data: bytes) -> Optional[str]:
     return None
 
 
-def fetch_favicon_from_url(url: str, timeout: float = 1.5, max_bytes: int = 524288) -> Optional[Tuple[bytes, str]]:
+def _decode_data_image_uri(uri: str, max_bytes: int = 524288) -> Optional[Tuple[bytes, str]]:
+    """Safely decodes a data:image/* URI, enforcing MIME allowlist, size limit, and SVG sanitization."""
+    match = re.match(r"^data:image/([a-z0-9.+-]+)((?:;[^,]+)*),(.*)$", uri.strip(), re.IGNORECASE | re.DOTALL)
+    if not match:
+        return None
+    subtype = match.group(1).lower()
+    params = (match.group(2) or "").lower()
+    payload = match.group(3)
+    declared_mime = _ALLOWED_DATA_IMAGE_SUBTYPES.get(subtype)
+    if not declared_mime:
+        return None
+    try:
+        if ";base64" in params:
+            raw = base64.b64decode(payload, validate=True)
+        else:
+            raw = urllib.parse.unquote_to_bytes(payload)
+    except Exception:
+        return None
+    if not raw or len(raw) > max_bytes:
+        return None
+    detected = detect_image_type(raw)
+    if declared_mime == "image/svg+xml" or detected == "image/svg+xml":
+        return sanitize_svg(raw), "image/svg+xml"
+    if detected:
+        return raw, detected
+    return None
+
+
+class _IconLinkParser(HTMLParser):
+    """Extracts candidate favicon <link> tags ordered by icon specificity."""
+
+    def __init__(self):
+        super().__init__()
+        self.base_href: Optional[str] = None
+        self.candidates: List[Tuple[int, str]] = []
+
+    def handle_starttag(self, tag: str, attrs):
+        tag_lower = tag.lower()
+        attr_map = {k.lower(): (v or "").strip() for k, v in attrs if k}
+        if tag_lower == "base" and self.base_href is None:
+            href = attr_map.get("href", "")
+            if href:
+                self.base_href = href
+            return
+        if tag_lower != "link":
+            return
+        href = attr_map.get("href", "")
+        rel = attr_map.get("rel", "")
+        if not href or not rel:
+            return
+        tokens = set(rel.lower().split())
+        if "icon" in tokens and "shortcut" not in tokens:
+            tier = 0
+        elif "shortcut" in tokens and "icon" in tokens:
+            tier = 1
+        elif "apple-touch-icon" in tokens or "apple-touch-icon-precomposed" in tokens:
+            tier = 2
+        else:
+            return
+        self.candidates.append((tier, href))
+
+
+def extract_icon_urls_from_html(html: str, base_url: str) -> List[str]:
+    """Parses HTML for icon <link> tags and resolves URLs against base_url."""
+    parser = _IconLinkParser()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:
+        pass
+
+    effective_base = base_url
+    if parser.base_href:
+        effective_base = urllib.parse.urljoin(base_url, parser.base_href)
+
+    urls: List[str] = []
+    seen = set()
+    for _, href in sorted(parser.candidates, key=lambda item: item[0]):
+        if href.lower().startswith("data:image/"):
+            resolved = href
+        else:
+            resolved = urllib.parse.urljoin(effective_base, href)
+            parsed = urllib.parse.urlparse(resolved)
+            if parsed.scheme not in ("http", "https"):
+                continue
+        if resolved not in seen:
+            seen.add(resolved)
+            urls.append(resolved)
+    return urls
+
+
+def fetch_favicon_from_url(
+    url: str,
+    timeout: float = 1.5,
+    max_bytes: int = 524288,
+    verify_tls: Optional[bool] = None,
+) -> Optional[Tuple[bytes, str]]:
     """Safely fetches an image from URL with SSRF safeguards, short timeout, size limit, and SVG sanitization."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -128,7 +253,7 @@ def fetch_favicon_from_url(url: str, timeout: float = 1.5, max_bytes: int = 5242
         url,
         headers={"User-Agent": "Portly-IconFetcher/1.0", "Accept": "image/*, */*"}
     )
-    opener = urllib.request.build_opener(SafeRedirectHandler())
+    opener = _build_safe_opener(verify_tls)
     try:
         with opener.open(req, timeout=timeout) as resp:
             if resp.status != 200:
@@ -151,6 +276,85 @@ def fetch_favicon_from_url(url: str, timeout: float = 1.5, max_bytes: int = 5242
             return None
     except Exception:
         return None
+
+
+def _fetch_html_page(
+    url: str,
+    timeout: float = 1.0,
+    max_bytes: int = 262144,
+    verify_tls: Optional[bool] = None,
+) -> Optional[Tuple[str, str]]:
+    """Safely fetches HTML document from url with SSRF and size guards."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return None
+    safe, _ = resolve_and_check_host(parsed.hostname or "")
+    if not safe:
+        return None
+
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Portly-IconFetcher/1.0", "Accept": "text/html,application/xhtml+xml,*/*"},
+    )
+    opener = _build_safe_opener(verify_tls)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            ct_header = resp.headers.get("Content-Type", "")
+            ct_type = ct_header.split(";")[0].strip().lower()
+            if ct_type and ct_type not in ("text/html", "application/xhtml+xml"):
+                return None
+            raw = resp.read(max_bytes)
+            if not ct_type and not raw.lstrip().startswith(b"<"):
+                return None
+            charset = "utf-8"
+            m = re.search(r"charset=([a-zA-Z0-9_-]+)", ct_header, re.IGNORECASE)
+            if m:
+                charset = m.group(1)
+            try:
+                html_text = raw.decode(charset, errors="replace")
+            except LookupError:
+                html_text = raw.decode("utf-8", errors="replace")
+            return html_text, resp.geturl() or url
+    except Exception:
+        return None
+
+
+def _probe_page_for_icon(page_url: str, max_bytes: int = 524288) -> Optional[Tuple[bytes, str]]:
+    """Fetch HTML at page_url and attempt downloading discovered <link rel='icon'> candidates."""
+    fetched = _fetch_html_page(page_url)
+    if not fetched:
+        return None
+    html_text, final_url = fetched
+    for candidate in extract_icon_urls_from_html(html_text, final_url)[:4]:
+        if candidate.lower().startswith("data:image/"):
+            res = _decode_data_image_uri(candidate, max_bytes=max_bytes)
+        else:
+            res = fetch_favicon_from_url(candidate, max_bytes=max_bytes)
+        if res:
+            return res
+    return None
+
+
+def _default_icons_dir() -> str:
+    return os.path.join(os.getenv("PORTLY_DATA_DIR") or DEFAULT_DATA_DIR, "icons")
+
+
+def invalidate_favicon_cache(app_id: str, cache_dir: Optional[str] = None) -> int:
+    """Remove cached icon and .none negative-cache files for app_id."""
+    target_dir = cache_dir or _default_icons_dir()
+    safe_name = hashlib.sha256(app_id.encode()).hexdigest()[:24]
+    removed = 0
+    for ext in (".none", *_CACHE_EXTENSIONS):
+        fp = os.path.join(target_dir, f"{safe_name}{ext}")
+        if os.path.isfile(fp):
+            try:
+                os.remove(fp)
+                removed += 1
+            except Exception as e:
+                logger.warning(f"Could not remove cached favicon {fp}: {e}")
+    return removed
 
 
 def get_cached_icon(cache_dir: str, app_id: str) -> Optional[Tuple[bytes, str]]:
@@ -209,7 +413,7 @@ def get_fallback_svg(letter: str = "A") -> Tuple[bytes, str]:
 
 def fetch_or_generate_app_icon(app: Dict[str, Any], cache_dir: str) -> Tuple[bytes, str]:
     """
-    Checks cache -> attempts remote fetch if http/url_override exists -> falls back to letter SVG.
+    Checks cache -> icon override -> url_override -> host/port (/favicon.ico and HTML <link>) -> fallback SVG.
     """
     app_id = app.get("id", "app")
     cached = get_cached_icon(cache_dir, app_id)
@@ -227,32 +431,65 @@ def fetch_or_generate_app_icon(app: Dict[str, Any], cache_dir: str) -> Tuple[byt
     except Exception:
         pass
 
-    # If label_icon is direct URL
-    label_icon = app.get("label_icon")
-    if label_icon and (label_icon.startswith("http://") or label_icon.startswith("https://")):
-        res = fetch_favicon_from_url(label_icon)
-        if res:
-            save_cached_icon(cache_dir, app_id, res[0], res[1])
-            return res
+    # Honor explicit icon override (user icon or Docker label_icon) if URL or data:image URI
+    icon_override = (app.get("icon") or app.get("label_icon") or "").strip()
+    if icon_override:
+        if icon_override.lower().startswith(("http://", "https://")):
+            res = fetch_favicon_from_url(icon_override)
+            if res:
+                save_cached_icon(cache_dir, app_id, res[0], res[1])
+                return res
+        elif icon_override.lower().startswith("data:image/"):
+            res = _decode_data_image_uri(icon_override)
+            if res:
+                save_cached_icon(cache_dir, app_id, res[0], res[1])
+                return res
 
-    # If app is bound to HTTP port, attempt probing /favicon.ico or root HTML
+    # Probe url_override if set (supports HTTPS and HTML <link> discovery, SSRF-safe)
+    url_override = (app.get("url_override") or "").strip()
+    if url_override.lower().startswith(("http://", "https://")):
+        parsed = urllib.parse.urlparse(url_override)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            res = fetch_favicon_from_url(f"{origin}/favicon.ico")
+            if res:
+                save_cached_icon(cache_dir, app_id, res[0], res[1])
+                return res
+            res = _probe_page_for_icon(url_override)
+            if res:
+                save_cached_icon(cache_dir, app_id, res[0], res[1])
+                return res
+            if parsed.path not in ("", "/"):
+                res = _probe_page_for_icon(f"{origin}/")
+                if res:
+                    save_cached_icon(cache_dir, app_id, res[0], res[1])
+                    return res
+
+    # Probe host:port over HTTP or HTTPS (/favicon.ico, then HTML <link rel="icon">)
     port = app.get("port")
     raw_host = (app.get("host") or "").strip()
     bind = (app.get("bind") or "").strip()
-    local_binds = ("0.0.0.0", "::", "::1", "127.0.0.1", "localhost", "")
-    if raw_host and raw_host.lower().strip("[]") not in local_binds:
+    wildcards = ("0.0.0.0", "::", "", "none")
+    if raw_host and raw_host.lower().strip("[]") not in wildcards:
         host = raw_host
-    elif bind and bind.lower().strip("[]") not in local_binds:
+    elif bind and bind.lower().strip("[]") not in wildcards:
         host = bind
     else:
         host = "127.0.0.1"
 
     if port and port > 0:
-        url_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
-        base_url = f"http://{url_host}:{port}"
+        url_host = format_host_for_url(host)
+        scheme = resolve_app_scheme(app)
+        base_url = f"{scheme}://{url_host}:{port}"
+
         # 1. Direct /favicon.ico probe
-        fav_url = f"{base_url}/favicon.ico"
-        res = fetch_favicon_from_url(fav_url)
+        res = fetch_favicon_from_url(f"{base_url}/favicon.ico")
+        if res:
+            save_cached_icon(cache_dir, app_id, res[0], res[1])
+            return res
+
+        # 2. Root HTML <link rel="icon"> discovery
+        res = _probe_page_for_icon(f"{base_url}/")
         if res:
             save_cached_icon(cache_dir, app_id, res[0], res[1])
             return res

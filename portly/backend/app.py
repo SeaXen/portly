@@ -35,8 +35,8 @@ from portly.backend.discovery.docker_src import (
     shutdown_docker_background_workers,
 )
 from portly.backend.discovery.host import discover_host_ports
-from portly.backend.discovery.merge import merge_discovered_apps
-from portly.backend.health import check_app_health
+from portly.backend.discovery.merge import merge_discovered_apps, update_tls_cache
+from portly.backend.health import _is_safe_health_host, check_app_health, unbracket_host
 from portly.backend.notifications import detect_changes, send_webhook_sync
 from portly.backend.ports import check_port_availability, check_preflight_collisions, plan_port_change, suggest_free_ports
 from portly.backend.stats import collect_snapshot, get_current_stats, get_detailed_system_stats
@@ -266,33 +266,13 @@ async def lifespan(app: FastAPI):
                 except Exception as e:
                     logger.warning(f"Error in background discovery refresh: {e}")
 
-    # Background custom app health poller
     async def background_health_poller():
         last_check: Dict[str, float] = {}
+        last_tls_check: Dict[str, float] = {}
         while True:
             await asyncio.sleep(10.0)
             try:
-                now = time.time()
-                due_apps = []
-                for ca in store.get_custom_apps():
-                    try:
-                        interval = max(10, int(ca.get("health_interval", 30)))
-                    except (TypeError, ValueError):
-                        interval = 30
-                    app_id = f"custom:{ca['id']}"
-                    if now - last_check.get(app_id, 0) >= interval:
-                        due_apps.append((app_id, ca))
-                sem = asyncio.Semaphore(6)
-
-                async def _bounded_check(ca):
-                    async with sem:
-                        return await asyncio.to_thread(check_app_health, ca)
-
-                results = await asyncio.gather(*(_bounded_check(ca) for _, ca in due_apps))
-                for (app_id, _), res in zip(due_apps, results):
-                    last_check[app_id] = now
-                    if res:
-                        store.record_health(app_id, bool(res.get("ok", False)), float(res.get("latency_ms", 0.0)))
+                await poll_health_and_tls_once(last_check, last_tls_check)
             except Exception as e:
                 logger.debug(f"Error in background health poller: {e}")
 
@@ -1027,13 +1007,92 @@ def _find_target_app(app_id: str) -> Optional[Dict[str, Any]]:
 
 def _resolve_upstream_host(target_app: Dict[str, Any]) -> str:
     """Prefer explicit non-wildcard host (e.g. remote custom app) before falling back to bind."""
-    host = (target_app.get("host") or "").strip()
-    if host and host not in ("0.0.0.0", "::"):
-        return host
-    bind = (target_app.get("bind") or "").strip()
-    if bind and bind not in ("0.0.0.0", "::"):
-        return bind
+    for key in ("host", "bind"):
+        bare = unbracket_host(target_app.get(key))
+        if bare and bare not in ("0.0.0.0", "::"):
+            return bare
     return "127.0.0.1"
+
+
+async def poll_health_and_tls_once(
+    last_check: Dict[str, float],
+    last_tls_check: Dict[str, float],
+    tls_interval: float = 300.0,
+) -> None:
+    """Run one non-blocking cycle of custom-app health checks and TLS cert caching."""
+    now = time.time()
+    custom_apps = store.get_custom_apps()
+    overrides = store.get_all_app_overrides()
+
+    due_apps = []
+    for ca in custom_apps:
+        try:
+            interval = max(10, int(ca.get("health_interval", 30)))
+        except (TypeError, ValueError):
+            interval = 30
+        app_id = f"custom:{ca['id']}"
+        if now - last_check.get(app_id, 0) >= interval:
+            target_ca = dict(ca)
+            ov = overrides.get(app_id) or {}
+            if ov.get("url_override") and not target_ca.get("url_override"):
+                target_ca["url_override"] = ov["url_override"]
+            target_ca["has_tls"] = bool(ca.get("has_tls") or (ca.get("port") in (443, 8443)))
+            due_apps.append((app_id, target_ca))
+
+    if due_apps:
+        sem = asyncio.Semaphore(6)
+
+        async def _bounded_check(ca):
+            async with sem:
+                return await asyncio.to_thread(check_app_health, ca)
+
+        results = await asyncio.gather(*(_bounded_check(ca) for _, ca in due_apps))
+        for (app_id, _), res in zip(due_apps, results):
+            last_check[app_id] = now
+            if res:
+                store.record_health(app_id, bool(res.get("ok", False)), float(res.get("latency_ms", 0.0)))
+
+    tls_candidates: Dict[str, Dict[str, Any]] = {}
+    for item in list(_cached_apps):
+        if item.get("has_tls") and (item.get("port") or 0) > 0:
+            tls_candidates[item["id"]] = item
+    for ca in custom_apps:
+        aid = f"custom:{ca['id']}"
+        cport = ca.get("port") or 0
+        if aid not in tls_candidates and cport > 0 and (ca.get("has_tls") or cport in (443, 8443)):
+            tls_candidates[aid] = ca
+
+    due_tls = []
+    for aid, tapp in tls_candidates.items():
+        if now - last_tls_check.get(aid, 0) >= tls_interval:
+            host = _resolve_upstream_host(tapp)
+            port = int(tapp["port"])
+            if _is_safe_health_host(host):
+                due_tls.append((aid, host, port))
+
+    if due_tls:
+        tls_sem = asyncio.Semaphore(4)
+
+        async def _bounded_tls(host: str, port: int):
+            async with tls_sem:
+                return await asyncio.to_thread(tls_inspector.inspect_tls_certificate, host, port)
+
+        tls_results = await asyncio.gather(
+            *(_bounded_tls(host, port) for _, host, port in due_tls),
+            return_exceptions=True,
+        )
+        for (aid, _, _), res in zip(due_tls, tls_results):
+            last_tls_check[aid] = now
+            if isinstance(res, dict):
+                update_tls_cache(aid, res)
+                if res.get("is_tls") and not res.get("error") and res.get("days_remaining") is not None:
+                    for idx, cached_item in enumerate(_cached_apps):
+                        if cached_item.get("id") == aid:
+                            updated_item = dict(cached_item)
+                            updated_item["tls_days_remaining"] = int(res["days_remaining"])
+                            updated_item["tls_expired"] = bool(res.get("expired", False))
+                            _cached_apps[idx] = updated_item
+                            break
 
 
 @app.get("/api/apps/{app_id:path}/proxy-config")
@@ -1107,6 +1166,13 @@ async def get_app_favicon_endpoint(app_id: str, user: Dict[str, Any] = Depends(r
     )
 
 
+@app.post("/api/apps/{app_id:path}/favicon/refresh")
+async def refresh_app_favicon_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_admin)):
+    icons_dir = os.path.join(DEFAULT_DATA_DIR, "icons")
+    cleared = await asyncio.to_thread(favicon_module.invalidate_favicon_cache, app_id, icons_dir)
+    return {"status": "ok", "app_id": app_id, "cleared": cleared}
+
+
 @app.get("/api/apps/{app_id:path}/tls")
 async def get_app_tls_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_auth)):
     target_app = _find_target_app(app_id)
@@ -1120,6 +1186,7 @@ async def get_app_tls_endpoint(app_id: str, user: Dict[str, Any] = Depends(requi
 
     host = _resolve_upstream_host(target_app)
     res = await asyncio.to_thread(tls_inspector.inspect_tls_certificate, host, port)
+    update_tls_cache(app_id, res)
     return res
 
 
@@ -1269,6 +1336,12 @@ async def get_app_detail(app_id: str, user: Dict[str, Any] = Depends(require_aut
 async def patch_app(app_id: str, patch: AppPatchModel, user: Dict[str, Any] = Depends(require_admin)):
     clean_kwargs = {k: v for k, v in patch.model_dump().items() if v is not None}
     updated = store.upsert_app_override(app_id, **clean_kwargs)
+    if patch.icon is not None or patch.url_override is not None:
+        await asyncio.to_thread(
+            favicon_module.invalidate_favicon_cache,
+            app_id,
+            os.path.join(DEFAULT_DATA_DIR, "icons"),
+        )
     await refresh_discovery()
     return {"status": "ok", "app": updated}
 
