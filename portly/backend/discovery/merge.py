@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from portly.backend.categories import categorize_app
 from portly.backend.identity import annotate_identity
+from portly.backend.system_ports import is_system_port, parse_extra_system_ports
 from portly.backend.discovery.docker_src import discover_docker_containers, is_docker_available
 from portly.backend.discovery.host import discover_host_ports
 from portly.backend.health import format_host_for_url
@@ -392,6 +393,10 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
         final_apps.append(final_app)
 
     annotate_identity(final_apps)
+    extra_sys = parse_extra_system_ports(
+        store.get_setting("system_ports_extra", "") if store and hasattr(store, "get_setting") else ""
+    )
     for app in final_apps:
         app.pop("has_name_override", None)
+        app["is_system_port"] = is_system_port(app, extra=extra_sys)
     return final_apps, conflicts

@@ -20,3 +20,4 @@ def test_merge_adds_fields(tmp_path, monkeypatch):
     for a in apps:
         assert "display_name" in a and a["display_name"]
         assert "group_id" in a and a["group_id"]
+        assert "is_system_port" in a
