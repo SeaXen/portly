@@ -5,6 +5,7 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from portly.backend.categories import categorize_app
+from portly.backend.identity import annotate_identity
 from portly.backend.discovery.docker_src import discover_docker_containers, is_docker_available
 from portly.backend.discovery.host import discover_host_ports
 from portly.backend.health import format_host_for_url
@@ -368,6 +369,7 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
             **item,
             "id": app_id,
             "name": name,
+            "has_name_override": bool(override.get("name")),
             "icon": icon,
             "category_id": category_id,
             "category_mode": category_mode,
@@ -389,4 +391,7 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
             final_app["tls_expired"] = tls_exp
         final_apps.append(final_app)
 
+    annotate_identity(final_apps)
+    for app in final_apps:
+        app.pop("has_name_override", None)
     return final_apps, conflicts
