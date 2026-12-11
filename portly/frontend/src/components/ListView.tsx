@@ -4,6 +4,7 @@ import { useOptionalTelemetry } from '../state/TelemetryContext';
 import { AppIcon } from './AppIcon';
 import { EmptyState } from './EmptyState';
 import type { InspectorTab } from './AppCard';
+import '../styles/views.css';
 
 interface ListViewProps {
   apps: AppItem[];

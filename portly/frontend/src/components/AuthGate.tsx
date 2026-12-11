@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { Suspense, createContext, lazy, useContext, useEffect, useState, ReactNode } from 'react';
 import { api } from '../api';
 import { BrandMark } from './BrandMark';
-import { LoginScreen } from './LoginScreen';
-import { SetupScreen } from './SetupScreen';
+
+const LoginScreen = lazy(() => import('./LoginScreen').then((m) => ({ default: m.LoginScreen })));
+const SetupScreen = lazy(() => import('./SetupScreen').then((m) => ({ default: m.SetupScreen })));
 
 interface AuthContextType {
   user: any;
@@ -89,26 +90,30 @@ export function AuthGate({ children }: { children: (auth: AuthContextType) => Re
 
   if (needsSetup) {
     return (
-      <SetupScreen
-        onSetupSuccess={async (newUser) => {
-          setUser(newUser);
-          setNeedsSetup(false);
-          setAuthenticated(true);
-          await checkAuth();
-        }}
-      />
+      <Suspense fallback={null}>
+        <SetupScreen
+          onSetupSuccess={async (newUser) => {
+            setUser(newUser);
+            setNeedsSetup(false);
+            setAuthenticated(true);
+            await checkAuth();
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (!authenticated) {
     return (
-      <LoginScreen
-        onLoginSuccess={async (loggedUser) => {
-          setUser(loggedUser);
-          setAuthenticated(true);
-          await checkAuth();
-        }}
-      />
+      <Suspense fallback={null}>
+        <LoginScreen
+          onLoginSuccess={async (loggedUser) => {
+            setUser(loggedUser);
+            setAuthenticated(true);
+            await checkAuth();
+          }}
+        />
+      </Suspense>
     );
   }
 

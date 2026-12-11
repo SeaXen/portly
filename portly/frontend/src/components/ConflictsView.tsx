@@ -5,6 +5,7 @@ import type { InspectorTab } from './AppCard';
 import { EmptyState } from './EmptyState';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
+import '../styles/views.css';
 
 interface ConflictsViewProps {
   conflicts: ConflictItem[];

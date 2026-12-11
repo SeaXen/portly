@@ -3,6 +3,7 @@ import { AppItem, Category } from '../types';
 import { useOptionalTelemetry } from '../state/TelemetryContext';
 import { EmptyState } from './EmptyState';
 import type { InspectorTab } from './AppCard';
+import '../styles/views.css';
 
 interface BoardViewProps {
   apps: AppItem[];

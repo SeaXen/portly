@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { api } from '../api';
 import { BrandMark } from './BrandMark';
+import '../styles/views.css';
 
 interface LoginScreenProps {
   onLoginSuccess: (user: any) => void;

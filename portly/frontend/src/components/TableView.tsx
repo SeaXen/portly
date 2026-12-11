@@ -7,6 +7,7 @@ import { Icon } from './Icon';
 import { EmptyState } from './EmptyState';
 import { copyToClipboard } from './inspector/inspectorUtils';
 import type { InspectorTab } from './AppCard';
+import '../styles/views.css';
 
 interface TableViewProps {
   apps: AppItem[];

@@ -5,6 +5,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { EmptyState } from './EmptyState';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
+import '../styles/views.css';
 
 interface StacksViewProps {
   safeMode: boolean;

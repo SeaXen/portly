@@ -99,8 +99,20 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
   const [density, setDensity] = useState<'compact' | 'comfy'>('compact');
   const [layout, setLayout] = useState<LayoutId>(DEFAULT_LAYOUT);
   const [showSystemPorts, setShowSystemPorts] = useState(false);
-  const [theme, setTheme] = useState<Theme>('dark');
-  const [accent, setAccent] = useState('#7C93FF');
+  const [theme, setTheme] = useState<Theme>(() => {
+    try {
+      const cached = localStorage.getItem('portly.theme');
+      if (cached && (cached === 'system' || isThemeId(cached))) return cached;
+    } catch { /* ignore */ }
+    return 'dark';
+  });
+  const [accent, setAccent] = useState(() => {
+    try {
+      const cached = localStorage.getItem('portly.accent');
+      if (cached && /^#[0-9a-f]{6}$/i.test(cached)) return cached;
+    } catch { /* ignore */ }
+    return '#7C93FF';
+  });
   const [kioskMode, setKioskMode] = useState(false);
   const [kioskAutoCycle, setKioskAutoCycle] = useState(false);
   const [dockerBannerDismissed, setDockerBannerDismissed] = useState(false);
@@ -185,6 +197,13 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
       ? ''
       : accent;
   useTheme(theme, effectiveAccent);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('portly.theme', theme);
+      if (accent) localStorage.setItem('portly.accent', accent);
+    } catch { /* ignore */ }
+  }, [theme, accent]);
 
   // Kiosk auto-cycle
   useEffect(() => {

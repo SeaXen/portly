@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { AppItem, Category } from '../types';
 import { AppCard, InspectorTab } from './AppCard';
 import { EmptyState } from './EmptyState';
+import '../styles/views.css';
 
 interface GridViewProps {
   apps: AppItem[];

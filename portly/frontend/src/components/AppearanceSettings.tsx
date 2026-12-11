@@ -9,7 +9,7 @@ const ACCENT_PRESETS = [
   { color: '#7C93FF', label: 'Indigo' },
   { color: '#34D399', label: 'Mint' },
   { color: '#F5B041', label: 'Amber' },
-  { color: '#F87171', label: 'Coral' },
+  { color: '#ef4444', label: 'Coral' },
   { color: '#F5A3D0', label: 'Rose' },
   { color: '#88C0D0', label: 'Frost' },
 ];

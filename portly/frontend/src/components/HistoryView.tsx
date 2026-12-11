@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { EmptyState } from './EmptyState';
 import { Icon } from './Icon';
+import '../styles/views.css';
 
 interface HistoryViewProps {
   events?: any[];

@@ -363,8 +363,54 @@
 .app-main {
   flex: 1 1 0;
   min-width: 0;
+  overflow-x: clip;
   display: flex;
   flex-direction: column;
+}
+
+.home-view {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.home-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.home-filter-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.home-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.home-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  color: var(--text);
+  font-size: var(--text-section);
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .app-topbar {

@@ -126,8 +126,20 @@ def test_audit_add_edit_pin_hide_custom_app(audit_page: Page):
         expect(drawer).not_to_be_visible(timeout=8000)
 
 
-def test_audit_start_stop_custom_app_with_safe_mode(audit_page: Page):
+def _ensure_safe_mode_locked(page: Page, portly_server: str):
+    resp = page.request.patch(
+        f"{portly_server}/api/settings",
+        headers={"Origin": portly_server, "Content-Type": "application/json"},
+        data=json.dumps({"safe_mode": "true", "auto_relock_seconds": "0"}),
+    )
+    assert resp.status == 200
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector(".app-sidebar", timeout=12000)
+
+
+def test_audit_start_stop_custom_app_with_safe_mode(audit_page: Page, portly_server: str):
     """Safe Mode blocks start when locked; unlocking starts custom http.server and stopping stops it."""
+    _ensure_safe_mode_locked(audit_page, portly_server)
     port = _free_port()
     name = f"RunTarget_{port}"
     audit_page.locator('button:has-text("Add App")').first.click()

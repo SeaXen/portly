@@ -6,6 +6,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { Dropdown } from './Dropdown';
 import { Icon } from './Icon';
 import { SystemPortsChip } from './SystemPortsChip';
+import '../styles/views.css';
 
 export type ServicesViewType = 'table' | 'grid' | 'list' | 'board';
 
