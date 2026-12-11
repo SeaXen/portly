@@ -333,11 +333,12 @@ def test_sse_stream_snapshot():
         res = await sse_stream(req)
         gen = res.body_iterator
         item = await gen.__anext__()
-        assert item["event"] == "message"
+        assert item["event"] == "snapshot"
         data = json.loads(item["data"])
         assert data["type"] == "snapshot"
         assert "apps" in data
         assert "stats" in data
+        assert "app_metrics" in data
 
     try:
         loop = asyncio.get_running_loop()

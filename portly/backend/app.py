@@ -55,6 +55,7 @@ _cached_conflicts: List[Dict[str, Any]] = []
 _last_scan_time: float = 0.0
 _sse_subscribers: List[asyncio.Queue] = []
 _last_sse_snapshot_key: Optional[str] = None
+_last_sse_structural_key: Optional[str] = None
 _scan_lock = asyncio.Lock()
 _refresh_seq = 0
 _refresh_done_seq = 0
@@ -89,17 +90,31 @@ def _is_dashboard_active() -> bool:
     return bool(_sse_subscribers) or (time.monotonic() - _last_client_activity) < 30.0
 
 
+_SSE_VOLATILE_FIELDS = (
+    "uptime_sec",
+    "stats_age_sec",
+    "cpu_percent",
+    "ram_mb",
+    "net_rx_mb",
+    "net_tx_mb",
+    "block_read_mb",
+    "block_write_mb",
+    "latency_ms",
+)
+
+
 def _sse_snapshot_fingerprint(
     safe_apps: List[Dict[str, Any]],
     conflicts: List[Dict[str, Any]],
-    docker_avail: bool,
-    docker_err: str,
+    docker_avail: bool = True,
+    docker_err: str = "",
 ) -> str:
-    """Build a stable digest of app/conflict state, bucketing volatile stats_age_sec to staleness."""
+    """Build a stable digest of app/conflict + telemetry state, bucketing stats_age_sec to staleness."""
     normalized_apps = []
     for a in safe_apps:
         age = a.get("stats_age_sec")
         entry = dict(a)
+        entry.pop("uptime_sec", None)
         entry["stats_age_sec"] = (age is None or age > 15)
         normalized_apps.append(entry)
     return json.dumps(
@@ -112,6 +127,56 @@ def _sse_snapshot_fingerprint(
         sort_keys=True,
         default=str,
     )
+
+
+def _sse_structural_fingerprint(
+    safe_apps: List[Dict[str, Any]],
+    conflicts: List[Dict[str, Any]],
+    docker_avail: bool = True,
+    docker_err: str = "",
+) -> str:
+    """Build a structural digest ignoring volatile telemetry tick fields."""
+    normalized_apps = []
+    for a in safe_apps:
+        entry = dict(a)
+        for field in _SSE_VOLATILE_FIELDS:
+            entry.pop(field, None)
+        normalized_apps.append(entry)
+    return json.dumps(
+        {
+            "apps": normalized_apps,
+            "conflicts": conflicts,
+            "docker_available": docker_avail,
+            "docker_message": docker_err,
+        },
+        sort_keys=True,
+        default=str,
+    )
+
+
+def _build_app_metrics(apps: List[Dict[str, Any]]) -> Dict[str, List[Any]]:
+    """Build compact per-app telemetry tuples [cpu_percent, ram_mb, uptime_sec, stats_age_sec]."""
+    return {
+        a["id"]: [
+            a.get("cpu_percent"),
+            a.get("ram_mb"),
+            a.get("uptime_sec"),
+            a.get("stats_age_sec"),
+        ]
+        for a in apps
+        if a.get("id")
+    }
+
+
+def _sse_event_name(raw_json: str) -> str:
+    """Map serialized SSE payload type to named SSE event ('snapshot', 'stats', or 'message')."""
+    try:
+        msg_type = json.loads(raw_json).get("type")
+        if msg_type in ("snapshot", "stats"):
+            return msg_type
+    except Exception:
+        pass
+    return "message"
 
 
 def _safe_mode_sse_fields() -> Dict[str, Any]:
@@ -175,7 +240,7 @@ def _auto_relock_safe_mode_if_expired() -> bool:
 
 
 async def refresh_discovery():
-    global _cached_apps, _cached_conflicts, _last_scan_time, _refresh_seq, _refresh_done_seq, _last_sse_snapshot_key
+    global _cached_apps, _cached_conflicts, _last_scan_time, _refresh_seq, _refresh_done_seq, _last_sse_snapshot_key, _last_sse_structural_key
     # Coalesce trigger bursts: waiters whose trigger is already covered by a
     # completed rebuild skip their own full merge (no sequential stampede).
     _refresh_seq += 1
@@ -184,47 +249,72 @@ async def refresh_discovery():
         if _refresh_done_seq >= my_seq:
             return
         covered_seq = _refresh_seq
-        public_host = _get_public_host()
-        loop = asyncio.get_running_loop()
-        apps, conflicts = await loop.run_in_executor(None, merge_discovered_apps, store, public_host)
-        events = await loop.run_in_executor(None, detect_changes, apps, conflicts, store)
+        public_host = await asyncio.to_thread(_get_public_host)
+        apps, conflicts = await asyncio.to_thread(merge_discovered_apps, store, public_host)
+        events = await asyncio.to_thread(detect_changes, apps, conflicts, store)
 
         _cached_apps = apps
         _cached_conflicts = conflicts
         _last_scan_time = time.time()
 
-        # Update stats
+        # Update stats off the event loop (psutil.disk_usage can stall on slow mounts)
         docker_running = sum(1 for a in apps if a.get("source") == "docker" and a.get("status") == "up")
-        collect_snapshot(containers_running=docker_running, listening_count=len(apps), conflict_count=len(conflicts))
+        await asyncio.to_thread(
+            collect_snapshot,
+            containers_running=docker_running,
+            listening_count=len(apps),
+            conflict_count=len(conflicts),
+        )
 
-        # Push to SSE subscribers with bounded queues; omit unchanged apps/conflicts
-        # arrays so idle hosts only send lightweight telemetry ticks.
+        # Split SSE broadcasts: emit `snapshot` only on structural changes (or events),
+        # otherwise emit lightweight 3s `stats` telemetry ticks.
         if _sse_subscribers:
-            stats = get_current_stats(containers_running=docker_running, listening_count=len(apps), conflict_count=len(conflicts))
-            docker_avail, docker_err = is_docker_available()
+            stats = await asyncio.to_thread(
+                get_current_stats,
+                containers_running=docker_running,
+                listening_count=len(apps),
+                conflict_count=len(conflicts),
+            )
+            docker_avail, docker_err = await asyncio.to_thread(is_docker_available)
 
             safe_apps = [redact_app_for_summary(a) for a in _cached_apps]
-            snapshot_key = _sse_snapshot_fingerprint(safe_apps, _cached_conflicts, docker_avail, docker_err)
-            apps_changed = bool(events) or snapshot_key != _last_sse_snapshot_key
-            _last_sse_snapshot_key = snapshot_key
+            structural_key = _sse_structural_fingerprint(safe_apps, _cached_conflicts, docker_avail, docker_err)
+            apps_changed = bool(events) or structural_key != _last_sse_structural_key
+            _last_sse_structural_key = structural_key
+            _last_sse_snapshot_key = _sse_snapshot_fingerprint(safe_apps, _cached_conflicts, docker_avail, docker_err)
 
-            msg: Dict[str, Any] = {
-                "type": "update",
-                "stats": stats,
-                "docker_status": {
-                    "available": docker_avail,
-                    "message": docker_err,
-                },
-                "last_scan": _last_scan_time,
-                **_safe_mode_sse_fields(),
-            }
+            safe_mode_fields = await asyncio.to_thread(_safe_mode_sse_fields)
+            app_metrics = _build_app_metrics(safe_apps)
+
             if apps_changed:
-                msg["apps"] = safe_apps
-                msg["conflicts"] = _cached_conflicts
-            if events:
-                msg["events"] = events
+                msg: Dict[str, Any] = {
+                    "type": "snapshot",
+                    "apps": safe_apps,
+                    "conflicts": _cached_conflicts,
+                    "stats": stats,
+                    "docker_status": {
+                        "available": docker_avail,
+                        "message": docker_err,
+                    },
+                    "last_scan": _last_scan_time,
+                    "app_metrics": app_metrics,
+                    **safe_mode_fields,
+                }
+                if events:
+                    msg["events_latest_ts"] = max(float(e.get("ts") or 0.0) for e in events) or time.time()
+            else:
+                msg = {
+                    "type": "stats",
+                    "stats": stats,
+                    "last_scan": _last_scan_time,
+                    "app_metrics": app_metrics,
+                    **safe_mode_fields,
+                }
             _broadcast_sse_message(msg)
         _refresh_done_seq = covered_seq
+
+
+_real_refresh_discovery = refresh_discovery
 
 
 def redact_app_for_summary(app_dict: Dict[str, Any]) -> Dict[str, Any]:
@@ -304,14 +394,19 @@ async def lifespan(app: FastAPI):
 
     # Background refresh loop (scales down polling when zero dashboard clients are active)
     async def background_poller():
-        while True:
+        def _read_poller_cfg():
             try:
-                interval = float(store.get_setting("refresh_interval", "3"))
+                iv = float(store.get_setting("refresh_interval", "3"))
             except ValueError:
-                interval = 3.0
+                iv = 3.0
+            auto_ref = store.get_setting("auto_refresh", "true").lower() == "true"
+            return iv, auto_ref
+
+        while True:
+            interval, auto_refresh = await asyncio.to_thread(_read_poller_cfg)
             sleep_sec = max(1.0, interval) if _is_dashboard_active() else min(12.0, max(10.0, interval))
             await asyncio.sleep(sleep_sec)
-            if store.get_setting("auto_refresh", "true").lower() == "true":
+            if auto_refresh:
                 try:
                     await refresh_discovery()
                 except Exception as e:
@@ -994,7 +1089,7 @@ async def get_apps(
 
     # Redact sensitive execution params from list
     safe_apps = [redact_app_for_summary(a) for a in apps]
-    docker_avail, docker_err = is_docker_available()
+    docker_avail, docker_err = await asyncio.to_thread(is_docker_available)
 
     return {
         "apps": safe_apps,
@@ -1071,10 +1166,10 @@ async def poll_health_and_tls_once(
     tls_interval: float = 300.0,
 ) -> None:
     """Run one non-blocking cycle of custom-app health checks, process reaping, and TLS cert caching."""
-    process_actions.reap_exited_processes()
+    await asyncio.to_thread(process_actions.reap_exited_processes)
     now = time.time()
-    custom_apps = store.get_custom_apps()
-    overrides = store.get_all_app_overrides()
+    custom_apps = await asyncio.to_thread(store.get_custom_apps)
+    overrides = await asyncio.to_thread(store.get_all_app_overrides)
 
     due_apps = []
     for ca in custom_apps:
@@ -1113,7 +1208,7 @@ async def poll_health_and_tls_once(
                     "error": res.get("error") or res.get("message") or "",
                 })
         if health_batch:
-            store.record_health_batch(health_batch)
+            await asyncio.to_thread(store.record_health_batch, health_batch)
 
     tls_candidates: Dict[str, Dict[str, Any]] = {}
     for item in list(_cached_apps):
@@ -1165,7 +1260,7 @@ async def get_proxy_config_endpoint(
     domain: Optional[str] = Query(None),
     user: Dict[str, Any] = Depends(require_auth)
 ):
-    target_app = _find_target_app(app_id)
+    target_app = await asyncio.to_thread(_find_target_app, app_id)
 
     if not target_app:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"App '{app_id}' not found"})
@@ -1202,7 +1297,7 @@ async def get_proxy_config_endpoint(
 
 @app.get("/api/apps/{app_id:path}/favicon")
 async def get_app_favicon_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_auth)):
-    target_app = _find_target_app(app_id)
+    target_app = await asyncio.to_thread(_find_target_app, app_id)
 
     if not target_app:
         svg_data, mime = favicon_module.get_fallback_svg(app_id.split(":")[-1])
@@ -1238,7 +1333,7 @@ async def refresh_app_favicon_endpoint(app_id: str, user: Dict[str, Any] = Depen
 
 @app.get("/api/apps/{app_id:path}/tls")
 async def get_app_tls_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_auth)):
-    target_app = _find_target_app(app_id)
+    target_app = await asyncio.to_thread(_find_target_app, app_id)
 
     if not target_app:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"App '{app_id}' not found"})
@@ -1327,10 +1422,15 @@ async def get_app_compose_endpoint(app_id: str, user: Dict[str, Any] = Depends(r
 @app.get("/api/apps/{app_id:path}/inspect/reveal-env")
 async def reveal_env_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_admin)):
     """Admin-only audit-logged endpoint to reveal unmasked environment variables."""
-    store.log_event("app.reveal_env", f"User '{user['username']}' revealed environment variables for {app_id}", actor=user.get("username", "admin"))
-    
+    await asyncio.to_thread(
+        store.log_event,
+        "app.reveal_env",
+        f"User '{user['username']}' revealed environment variables for {app_id}",
+        actor=user.get("username", "admin"),
+    )
+
     if app_id.startswith("custom:"):
-        ca = store.get_custom_app(app_id.replace("custom:", ""))
+        ca = await asyncio.to_thread(store.get_custom_app, app_id.replace("custom:", ""))
         if not ca:
             raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Custom app not found"})
         return {"env": ca.get("env", {})}
@@ -1350,10 +1450,10 @@ async def reveal_env_endpoint(app_id: str, user: Dict[str, Any] = Depends(requir
 
 @app.get("/api/apps/{app_id:path}")
 async def get_app_detail(app_id: str, user: Dict[str, Any] = Depends(require_auth)):
-    target = _find_target_app(app_id)
+    target = await asyncio.to_thread(_find_target_app, app_id)
     if target:
         # Read the last polled snapshot — opening the detail modal must not probe the network.
-        latest = store.get_latest_health(app_id)
+        latest = await asyncio.to_thread(store.get_latest_health, app_id)
         if latest:
             latest_status = latest.get("status") or ("up" if latest["ok"] else "down")
             latest_code = latest.get("http_code") or 0
@@ -1375,7 +1475,7 @@ async def get_app_detail(app_id: str, user: Dict[str, Any] = Depends(require_aut
                 "code": 0,
                 "error": "",
             }
-        history = store.get_health_history(app_id, limit=30)
+        history = await asyncio.to_thread(store.get_health_history, app_id, limit=30)
 
         # Inspect details if docker non-blocking
         docker_inspect = None
@@ -1410,7 +1510,7 @@ async def get_app_detail(app_id: str, user: Dict[str, Any] = Depends(require_aut
 @app.patch("/api/apps/{app_id:path}")
 async def patch_app(app_id: str, patch: AppPatchModel, user: Dict[str, Any] = Depends(require_admin)):
     clean_kwargs = {k: v for k, v in patch.model_dump().items() if v is not None}
-    updated = store.upsert_app_override(app_id, **clean_kwargs)
+    updated = await asyncio.to_thread(store.upsert_app_override, app_id, **clean_kwargs)
     if patch.icon is not None or patch.url_override is not None:
         await asyncio.to_thread(
             favicon_module.invalidate_favicon_cache,
@@ -1447,9 +1547,11 @@ async def bulk_action(data: BulkActionModel, user: Dict[str, Any] = Depends(requ
                 status_code=400,
                 detail={"code": "INVALID_BULK_ACTION", "message": "category_id is required for 'move' action."},
             )
-        for app_id in ids:
-            store.upsert_app_override(app_id, category_id=cat_id)
-            succeeded.append(app_id)
+        def _bulk_move():
+            for app_id in ids:
+                store.upsert_app_override(app_id, category_id=cat_id)
+                succeeded.append(app_id)
+        await asyncio.to_thread(_bulk_move)
     elif action == "tag":
         tag = (data.tag or "").strip()
         if not tag:
@@ -1457,31 +1559,42 @@ async def bulk_action(data: BulkActionModel, user: Dict[str, Any] = Depends(requ
                 status_code=400,
                 detail={"code": "INVALID_BULK_ACTION", "message": "tag is required for 'tag' action."},
             )
-        for app_id in ids:
-            app_meta = store.get_app(app_id) or {}
-            tags = list(app_meta.get("tags") or [])
-            if tag not in tags:
-                tags.append(tag)
-                store.upsert_app_override(app_id, tags=tags)
-            succeeded.append(app_id)
+        def _bulk_tag():
+            for app_id in ids:
+                app_meta = store.get_app(app_id) or {}
+                tags = list(app_meta.get("tags") or [])
+                if tag not in tags:
+                    tags.append(tag)
+                    store.upsert_app_override(app_id, tags=tags)
+                succeeded.append(app_id)
+        await asyncio.to_thread(_bulk_tag)
     elif action == "pin":
-        for app_id in ids:
-            store.upsert_app_override(app_id, pinned=True)
-            succeeded.append(app_id)
+        def _bulk_pin():
+            for app_id in ids:
+                store.upsert_app_override(app_id, pinned=True)
+                succeeded.append(app_id)
+        await asyncio.to_thread(_bulk_pin)
     elif action == "unpin":
-        for app_id in ids:
-            store.upsert_app_override(app_id, pinned=False)
-            succeeded.append(app_id)
+        def _bulk_unpin():
+            for app_id in ids:
+                store.upsert_app_override(app_id, pinned=False)
+                succeeded.append(app_id)
+        await asyncio.to_thread(_bulk_unpin)
     elif action == "hide":
-        for app_id in ids:
-            store.upsert_app_override(app_id, hidden=True)
-            succeeded.append(app_id)
+        def _bulk_hide():
+            for app_id in ids:
+                store.upsert_app_override(app_id, hidden=True)
+                succeeded.append(app_id)
+        await asyncio.to_thread(_bulk_hide)
     elif action == "unhide":
-        for app_id in ids:
-            store.upsert_app_override(app_id, hidden=False)
-            succeeded.append(app_id)
+        def _bulk_unhide():
+            for app_id in ids:
+                store.upsert_app_override(app_id, hidden=False)
+                succeeded.append(app_id)
+        await asyncio.to_thread(_bulk_unhide)
     elif action in ("start", "stop", "restart"):
-        if store.get_setting("safe_mode", "true").lower() == "true":
+        safe_mode = await asyncio.to_thread(store.get_setting, "safe_mode", "true")
+        if safe_mode.lower() == "true":
             raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": "Safe mode is active. Mutating actions are locked."})
         for app_id in ids:
             try:
@@ -1591,13 +1704,13 @@ async def restart_app_endpoint(app_id: str, user: Dict[str, Any] = Depends(requi
 # 4. Port checking and Change Port flow
 @app.get("/api/ports/check")
 async def check_port_endpoint(port: int = Query(..., ge=1, le=65535), bind: str = "0.0.0.0", user: Dict[str, Any] = Depends(require_auth)):
-    res = check_port_availability(port, bind, store=store)
+    res = await asyncio.to_thread(check_port_availability, port, bind, store=store)
     return res
 
 
 @app.get("/api/ports/suggest")
 async def suggest_ports_endpoint(start: int = 3000, count: int = Query(5, ge=1, le=100), bind: str = "0.0.0.0", user: Dict[str, Any] = Depends(require_auth)):
-    ports = suggest_free_ports(start_port=start, count=count, bind_ip=bind, store=store)
+    ports = await asyncio.to_thread(suggest_free_ports, start_port=start, count=count, bind_ip=bind, store=store)
     return {"suggested": ports}
 
 
@@ -1605,7 +1718,13 @@ async def suggest_ports_endpoint(start: int = 3000, count: int = Query(5, ge=1, 
 async def preflight_port_collisions_endpoint(data: PreflightModel, user: Dict[str, Any] = Depends(require_admin)):
     """Preflight check Docker Compose YAML or docker run commands for port collisions."""
     try:
-        res = check_preflight_collisions(compose_content=data.compose_content, command=data.command, ports=data.ports, store=store)
+        res = await asyncio.to_thread(
+            check_preflight_collisions,
+            compose_content=data.compose_content,
+            command=data.command,
+            ports=data.ports,
+            store=store,
+        )
         return res
     except Exception as e:
         raise HTTPException(status_code=400, detail={"code": "PREFLIGHT_ERROR", "message": str(e)})
@@ -1613,7 +1732,7 @@ async def preflight_port_collisions_endpoint(data: PreflightModel, user: Dict[st
 
 @app.get("/api/ports/reservations")
 async def list_port_reservations_endpoint(user: Dict[str, Any] = Depends(require_auth)):
-    reservations = store.get_port_reservations()
+    reservations = await asyncio.to_thread(store.get_port_reservations)
     # Check for collisions with active listeners
     active_ports = { (a.get("port"), a.get("proto", "tcp").lower()): a for a in _cached_apps if a.get("port", 0) > 0 }
     for r in reservations:
@@ -1637,18 +1756,22 @@ async def create_port_reservation_endpoint(data: PortReservationModel, user: Dic
         "description": data.description or "",
         "created_by": user.get("username", "admin"),
     }
-    saved = store.create_port_reservation(res_data)
-    store.log_audit_event(user=user.get("username", "admin"), action="create_port_reservation", target=f"Port {data.port}/{data.proto} reserved for '{data.name}'")
-    return saved
+    def _create_res():
+        saved = store.create_port_reservation(res_data)
+        store.log_audit_event(user=user.get("username", "admin"), action="create_port_reservation", target=f"Port {data.port}/{data.proto} reserved for '{data.name}'")
+        return saved
+    return await asyncio.to_thread(_create_res)
 
 
 @app.delete("/api/ports/reservations/{res_id}")
 async def delete_port_reservation_endpoint(res_id: str, user: Dict[str, Any] = Depends(require_admin)):
-    existing = store.get_port_reservation(res_id)
+    existing = await asyncio.to_thread(store.get_port_reservation, res_id)
     if not existing:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Reservation not found"})
-    store.delete_port_reservation(res_id)
-    store.log_audit_event(user=user.get("username", "admin"), action="delete_port_reservation", target=f"Reservation {res_id} (Port {existing.get('port')}) deleted")
+    def _delete_res():
+        store.delete_port_reservation(res_id)
+        store.log_audit_event(user=user.get("username", "admin"), action="delete_port_reservation", target=f"Reservation {res_id} (Port {existing.get('port')}) deleted")
+    await asyncio.to_thread(_delete_res)
     return {"status": "success", "message": f"Reservation '{existing.get('name')}' deleted"}
 
 
@@ -1674,7 +1797,7 @@ async def change_port_endpoint(
             raise HTTPException(status_code=500, detail={"code": "ROLLBACK_FAILED", "message": str(e)})
 
     # Plan
-    plan_res = plan_port_change(app_id, data.host_port, data.bind, store)
+    plan_res = await asyncio.to_thread(plan_port_change, app_id, data.host_port, data.bind, store)
     if not plan_res["valid"]:
         raise HTTPException(status_code=400, detail={"code": "INVALID_PLAN", "message": plan_res["error"]})
 
@@ -1682,7 +1805,8 @@ async def change_port_endpoint(
         return {"plan": plan_res["plan"]}
 
     # Execute
-    if store.get_setting("safe_mode", "true").lower() == "true":
+    safe_mode = await asyncio.to_thread(store.get_setting, "safe_mode", "true")
+    if safe_mode.lower() == "true":
         raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": "Safe mode is active. Port mutation is locked."})
 
     plan = plan_res["plan"]
@@ -1703,7 +1827,7 @@ async def change_port_endpoint(
             raise HTTPException(status_code=500, detail={"code": "APPLY_FAILED", "message": str(e)})
     elif plan["type"] == "custom":
         clean_id = app_id[len("custom:"):] if app_id.startswith("custom:") else app_id
-        existing = store.get_custom_app(clean_id) or {}
+        existing = await asyncio.to_thread(store.get_custom_app, clean_id) or {}
         old_name = existing.get("name") or plan["name"]
         old_host = existing.get("host") or "localhost"
         old_port = existing.get("port")
@@ -1722,12 +1846,13 @@ async def change_port_endpoint(
             "expected_status": existing.get("expected_status", "200,204,301,302"),
             "custom_headers": existing.get("custom_headers", {}),
         }
-        store.upsert_custom_app(
+        await asyncio.to_thread(
+            store.upsert_custom_app,
             clean_id,
             old_name,
             new_host,
             data.host_port,
-            **kwargs
+            **kwargs,
         )
         if existing.get("start_cmd"):
             try:
@@ -1735,7 +1860,7 @@ async def change_port_endpoint(
             except Exception as e:
                 if existing and old_port is not None:
                     try:
-                        store.upsert_custom_app(clean_id, old_name, old_host, old_port, **kwargs)
+                        await asyncio.to_thread(store.upsert_custom_app, clean_id, old_name, old_host, old_port, **kwargs)
                     except Exception as rb_err:
                         logger.error(f"Failed to roll back custom app {clean_id} port/bind after restart failure: {rb_err}")
                 raise HTTPException(
@@ -1759,37 +1884,42 @@ async def change_multi_ports_endpoint(
 
     container_name = _docker_container_name(app_id)
 
-    if store.get_setting("safe_mode", "true").lower() == "true":
+    safe_mode = await asyncio.to_thread(store.get_setting, "safe_mode", "true")
+    if safe_mode.lower() == "true":
         raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": "Safe mode is ON. Unlock safe mode to change ports."})
 
     # Same availability preflight as the single-port path. Ports already owned
     # by this container are not conflicts.
-    owned_ports = set()
-    try:
-        c = get_docker_client().containers.get(container_name)
-        for maps in (c.attrs.get("HostConfig", {}).get("PortBindings") or {}).values():
-            for entry in maps or []:
-                try:
-                    owned_ports.add(int(entry.get("HostPort", 0)))
-                except (ValueError, TypeError):
-                    pass
-    except Exception:
-        pass
-    conflicts = []
-    for m in data.mappings:
+    def _check_multi_port_conflicts() -> List[Dict[str, Any]]:
+        owned_ports = set()
         try:
-            port = int(m.host_port)
-        except (ValueError, TypeError):
-            continue
-        if port in owned_ports:
-            continue
-        bind_addr = m.bind or "0.0.0.0"
-        try:
-            avail = check_port_availability(port, bind_addr, store=store)
-        except TypeError:
-            avail = check_port_availability(port, bind_addr)
-        if not avail.get("free", False):
-            conflicts.append({"port": port, "reason": avail.get("used_by", "")})
+            c = get_docker_client().containers.get(container_name)
+            for maps in (c.attrs.get("HostConfig", {}).get("PortBindings") or {}).values():
+                for entry in maps or []:
+                    try:
+                        owned_ports.add(int(entry.get("HostPort", 0)))
+                    except (ValueError, TypeError):
+                        pass
+        except Exception:
+            pass
+        found_conflicts = []
+        for m in data.mappings:
+            try:
+                port = int(m.host_port)
+            except (ValueError, TypeError):
+                continue
+            if port in owned_ports:
+                continue
+            bind_addr = m.bind or "0.0.0.0"
+            try:
+                avail = check_port_availability(port, bind_addr, store=store)
+            except TypeError:
+                avail = check_port_availability(port, bind_addr)
+            if not avail.get("free", False):
+                found_conflicts.append({"port": port, "reason": avail.get("used_by", "")})
+        return found_conflicts
+
+    conflicts = await asyncio.to_thread(_check_multi_port_conflicts)
     if conflicts:
         raise HTTPException(
             status_code=409,
@@ -1824,12 +1954,13 @@ async def check_update_endpoint(app_id: str, user: Dict[str, Any] = Depends(requ
 
 @app.post("/api/apps/{app_id:path}/update/apply")
 async def apply_update_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_admin)):
-    if store.get_setting("safe_mode", "true").lower() == "true":
+    safe_mode = await asyncio.to_thread(store.get_setting, "safe_mode", "true")
+    if safe_mode.lower() == "true":
         raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": "Safe mode is active. Mutating actions are locked."})
     if not app_id.startswith("docker:"):
         raise HTTPException(status_code=400, detail={"code": "NOT_DOCKER", "message": "Image updates are only supported for Docker containers."})
     c_name = _docker_container_name(app_id)
-    client = get_docker_client()
+    client = await asyncio.to_thread(get_docker_client)
     if not client:
         raise HTTPException(status_code=503, detail={"code": "DOCKER_UNAVAILABLE", "message": "Docker is not available on this host."})
     try:
@@ -1851,7 +1982,8 @@ async def apply_update_endpoint(app_id: str, user: Dict[str, Any] = Depends(requ
 
 @app.post("/api/apps/{app_id:path}/update/custom")
 async def update_custom_app_endpoint(app_id: str, user: Dict[str, Any] = Depends(require_admin)):
-    if store.get_setting("safe_mode", "true").lower() == "true":
+    safe_mode = await asyncio.to_thread(store.get_setting, "safe_mode", "true")
+    if safe_mode.lower() == "true":
         raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": "Safe mode is active. Mutating actions are locked."})
     if not app_id.startswith("custom:"):
         raise HTTPException(status_code=400, detail={"code": "NOT_CUSTOM", "message": "Custom update is only supported for custom apps."})
@@ -1987,8 +2119,8 @@ def _build_discovered_stack_entry(name: str, containers: List[Any]) -> Dict[str,
 
 @app.get("/api/stacks")
 async def list_compose_stacks_endpoint(user: Dict[str, Any] = Depends(require_auth)):
-    stacks = store.get_compose_stacks()
-    client = get_docker_client()
+    stacks = await asyncio.to_thread(store.get_compose_stacks)
+    client = await asyncio.to_thread(get_docker_client)
     by_project = await asyncio.to_thread(_collect_compose_projects, client) if client else {}
 
     seen_names = set()
@@ -2026,12 +2158,12 @@ def _require_valid_stack_name(name: str):
 @app.get("/api/stacks/{name}")
 async def get_compose_stack_endpoint(name: str, user: Dict[str, Any] = Depends(require_auth)):
     _require_valid_stack_name(name)
-    stack = store.get_compose_stack(name)
+    stack = await asyncio.to_thread(store.get_compose_stack, name)
     if stack:
         stack["compose_source"] = "portly"
         stack["source"] = "portly"
         return stack
-    client = get_docker_client()
+    client = await asyncio.to_thread(get_docker_client)
     if client:
         by_project = await asyncio.to_thread(_collect_compose_projects, client)
         if name in by_project:
@@ -2042,7 +2174,7 @@ async def get_compose_stack_endpoint(name: str, user: Dict[str, Any] = Depends(r
 @app.post("/api/stacks")
 async def save_compose_stack_endpoint(data: ComposeStackModel, user: Dict[str, Any] = Depends(require_admin)):
     _require_valid_stack_name(data.name)
-    preflight = check_preflight_collisions(compose_content=data.compose_yaml, store=store)
+    preflight = await asyncio.to_thread(check_preflight_collisions, compose_content=data.compose_yaml, store=store)
     if preflight.get("has_conflicts") and not data.force:
         return JSONResponse(
             status_code=409,
@@ -2052,18 +2184,21 @@ async def save_compose_stack_endpoint(data: ComposeStackModel, user: Dict[str, A
                 "preflight": preflight,
             }
         )
-    saved = store.save_compose_stack(data.name, data.compose_yaml)
-    store.log_audit_event(user=user.get("username", "admin"), action="save_compose_stack", target=f"Stack '{data.name}' saved")
+    def _save_stack():
+        saved_row = store.save_compose_stack(data.name, data.compose_yaml)
+        store.log_audit_event(user=user.get("username", "admin"), action="save_compose_stack", target=f"Stack '{data.name}' saved")
+        return saved_row
+    saved = await asyncio.to_thread(_save_stack)
     return {"status": "saved", "stack": saved, "preflight": preflight}
 
 
 @app.delete("/api/stacks/{name}")
 async def delete_compose_stack_endpoint(name: str, user: Dict[str, Any] = Depends(require_admin)):
     _require_valid_stack_name(name)
-    stack = store.get_compose_stack(name)
+    stack = await asyncio.to_thread(store.get_compose_stack, name)
     if not stack:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"Stack '{name}' not found"})
-    client = get_docker_client()
+    client = await asyncio.to_thread(get_docker_client)
     if client:
         try:
             conts = await asyncio.to_thread(
@@ -2076,8 +2211,10 @@ async def delete_compose_stack_endpoint(name: str, user: Dict[str, Any] = Depend
             raise
         except Exception:
             pass
-    store.delete_compose_stack(name)
-    store.log_audit_event(user=user.get("username", "admin"), action="delete_compose_stack", target=f"Stack '{name}' deleted")
+    def _delete_stack():
+        store.delete_compose_stack(name)
+        store.log_audit_event(user=user.get("username", "admin"), action="delete_compose_stack", target=f"Stack '{name}' deleted")
+    await asyncio.to_thread(_delete_stack)
     return {"status": "deleted", "message": f"Stack '{name}' removed"}
 
 
@@ -2088,8 +2225,8 @@ async def execute_stack_action_endpoint(name: str, data: StackActionModel, user:
     if action not in ("up", "down", "stop", "restart"):
         raise HTTPException(status_code=400, detail={"code": "INVALID_ACTION", "message": f"Unsupported stack action: {data.action}"})
 
-    stack = store.get_compose_stack(name)
-    client = get_docker_client()
+    stack = await asyncio.to_thread(store.get_compose_stack, name)
+    client = await asyncio.to_thread(get_docker_client)
     is_discovered = False
     if not stack:
         if client:
@@ -2098,7 +2235,8 @@ async def execute_stack_action_endpoint(name: str, data: StackActionModel, user:
         if not is_discovered:
             raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": f"Stack '{name}' not found"})
 
-    if store.get_setting("safe_mode", "true").lower() == "true":
+    safe_mode = await asyncio.to_thread(store.get_setting, "safe_mode", "true")
+    if safe_mode.lower() == "true":
         raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": "Safe mode is ON. Unlock safe mode to execute stack actions."})
 
     if not client:
@@ -2126,7 +2264,12 @@ async def execute_stack_action_endpoint(name: str, data: StackActionModel, user:
     except Exception as e:
         raise HTTPException(status_code=500, detail={"code": "STACK_ACTION_FAILED", "message": str(e)})
 
-    store.log_audit_event(user=actor, action="stack_action", target=f"Stack '{name}' action '{action}': {res.get('status')}")
+    await asyncio.to_thread(
+        store.log_audit_event,
+        user=actor,
+        action="stack_action",
+        target=f"Stack '{name}' action '{action}': {res.get('status')}",
+    )
     status_val = str(res.get("status", "")).lower()
     if status_val in ("error", "failed"):
         msg = res.get("message") or f"Stack '{name}' {action} failed"
@@ -2168,7 +2311,7 @@ async def deploy_container_endpoint(
 # 6. Custom apps CRUD
 @app.get("/api/custom-apps")
 async def list_custom_apps(user: Dict[str, Any] = Depends(require_auth)):
-    apps = store.get_custom_apps()
+    apps = await asyncio.to_thread(store.get_custom_apps)
     is_admin = user.get("role") == "admin"
     # Mask env variables; execution config is admin-only
     safe_apps = []
@@ -2195,26 +2338,30 @@ async def create_or_update_custom_app(data: CustomAppModel, user: Dict[str, Any]
         raw_id = raw_id[len("custom:"):]
     app_id = raw_id or f"custom_{int(time.time()*1000)}"
     host = (data.host or "").strip() or "localhost"
-    store.log_audit_event(user=user.get("username", "admin"), action="custom_app_save", target=app_id)
-    res = store.upsert_custom_app(
-        app_id,
-        data.name,
-        host,
-        data.port,
-        health_path=data.health_path,
-        health_interval=data.health_interval,
-        start_cmd=data.start_cmd,
-        stop_cmd=data.stop_cmd,
-        workdir=data.workdir,
-        log_file=data.log_file,
-        start_on_boot=data.start_on_boot,
-        env=data.env,
-        update_cmd=data.update_cmd,
-        expected_status=data.expected_status,
-        custom_headers=data.custom_headers,
-    )
+    def _save_custom():
+        store.log_audit_event(user=user.get("username", "admin"), action="custom_app_save", target=app_id)
+        saved = store.upsert_custom_app(
+            app_id,
+            data.name,
+            host,
+            data.port,
+            health_path=data.health_path,
+            health_interval=data.health_interval,
+            start_cmd=data.start_cmd,
+            stop_cmd=data.stop_cmd,
+            workdir=data.workdir,
+            log_file=data.log_file,
+            start_on_boot=data.start_on_boot,
+            env=data.env,
+            update_cmd=data.update_cmd,
+            expected_status=data.expected_status,
+            custom_headers=data.custom_headers,
+        )
+        safe_mode = store.get_setting("safe_mode", "true")
+        return saved, safe_mode
+    res, safe_mode = await asyncio.to_thread(_save_custom)
     # Interactive creates respect Safe Mode; only lifespan boot auto-start bypasses it.
-    if data.start_on_boot and data.start_cmd and store.get_setting("safe_mode", "true").lower() != "true":
+    if data.start_on_boot and data.start_cmd and safe_mode.lower() != "true":
         try:
             await asyncio.to_thread(process_actions.start_custom_app, f"custom:{app_id}", store, actor=user.get("username", "admin"))
         except Exception:
@@ -2235,8 +2382,10 @@ async def delete_custom_app_endpoint(app_id: str, user: Dict[str, Any] = Depends
         raise HTTPException(status_code=403, detail={"code": "SAFE_MODE", "message": str(pe)})
     except Exception:
         logger.warning(f"Failed to stop custom app {clean_id} during deletion", exc_info=True)
-    store.delete_custom_app(clean_id)
-    store.log_audit_event(user=user.get("username", "admin"), action="custom_app_delete", target=clean_id)
+    def _del_custom():
+        store.delete_custom_app(clean_id)
+        store.log_audit_event(user=user.get("username", "admin"), action="custom_app_delete", target=clean_id)
+    await asyncio.to_thread(_del_custom)
     await refresh_discovery()
     return {"status": "deleted", "id": clean_id}
 
@@ -2245,7 +2394,12 @@ async def delete_custom_app_endpoint(app_id: str, user: Dict[str, Any] = Depends
 @app.get("/api/stats")
 async def get_stats_endpoint(user: Dict[str, Any] = Depends(require_auth)):
     docker_running = sum(1 for a in _cached_apps if a.get("source") == "docker" and a.get("status") == "up")
-    return get_current_stats(containers_running=docker_running, listening_count=len(_cached_apps), conflict_count=len(_cached_conflicts))
+    return await asyncio.to_thread(
+        get_current_stats,
+        containers_running=docker_running,
+        listening_count=len(_cached_apps),
+        conflict_count=len(_cached_conflicts),
+    )
 
 
 @app.get("/api/metrics")
@@ -2265,7 +2419,7 @@ async def prometheus_metrics_endpoint(
     authenticated = False
     
     # Check metrics scrape token
-    configured_token = os.getenv("PORTLY_METRICS_TOKEN") or store.get_setting("metrics_token", "")
+    configured_token = os.getenv("PORTLY_METRICS_TOKEN") or await asyncio.to_thread(store.get_setting, "metrics_token", "")
     if configured_token:
         # Prefer the Authorization header; ?token= is kept for scrapers that
         # cannot set headers, but query strings can leak into request logs.
@@ -2287,9 +2441,11 @@ async def prometheus_metrics_endpoint(
     tcp_listeners = sum(1 for a in _cached_apps if a.get("proto", "tcp").lower() == "tcp")
     udp_listeners = sum(1 for a in _cached_apps if a.get("proto", "tcp").lower() == "udp")
     conflicts_count = len(_cached_conflicts)
-    reservations_count = len(store.get_port_reservations())
-
-    stats = get_current_stats(containers_running=docker_running, listening_count=len(_cached_apps), conflict_count=conflicts_count)
+    def _read_metrics_inputs():
+        res_cnt = len(store.get_port_reservations())
+        cur_stats = get_current_stats(containers_running=docker_running, listening_count=len(_cached_apps), conflict_count=conflicts_count)
+        return res_cnt, cur_stats
+    reservations_count, stats = await asyncio.to_thread(_read_metrics_inputs)
     cpu_percent = stats.get("cpu", {}).get("percent", 0.0)
     ram_mb = stats.get("memory", {}).get("used_mb", 0.0)
     ram_total_mb = stats.get("memory", {}).get("total_mb", 0.0)
@@ -2351,7 +2507,7 @@ async def get_system_endpoint(user: Dict[str, Any] = Depends(require_auth)):
 
 @app.get("/api/events")
 async def get_events_endpoint(limit: int = Query(100, ge=1, le=1000), user: Dict[str, Any] = Depends(require_auth)):
-    events = store.get_events(limit=limit)
+    events = await asyncio.to_thread(store.get_events, limit=limit)
     if user.get("role") != "admin":
         for e in events:
             if isinstance(e.get("message"), str):
@@ -2363,7 +2519,7 @@ async def get_events_endpoint(limit: int = Query(100, ge=1, le=1000), user: Dict
 # 8. Categories & Rules & Views
 @app.get("/api/categories")
 async def get_categories_endpoint(user: Dict[str, Any] = Depends(require_auth)):
-    cats = store.get_categories()
+    cats = await asyncio.to_thread(store.get_categories)
     counts = {}
     for a in _cached_apps:
         if a.get("hidden"):
@@ -2377,7 +2533,7 @@ async def get_categories_endpoint(user: Dict[str, Any] = Depends(require_auth)):
 
 @app.post("/api/categories")
 async def save_category_endpoint(data: CategoryModel, user: Dict[str, Any] = Depends(require_admin)):
-    res = store.upsert_category(data.id, data.name, data.color, data.mode, data.sort_order)
+    res = await asyncio.to_thread(store.upsert_category, data.id, data.name, data.color, data.mode, data.sort_order)
     await refresh_discovery()
     return res
 
@@ -2385,7 +2541,7 @@ async def save_category_endpoint(data: CategoryModel, user: Dict[str, Any] = Dep
 @app.delete("/api/categories/{cat_id}")
 async def delete_category_endpoint(cat_id: str, user: Dict[str, Any] = Depends(require_admin)):
     try:
-        store.delete_category(cat_id)
+        await asyncio.to_thread(store.delete_category, cat_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"code": "INVALID_CATEGORY", "message": str(e)})
     await refresh_discovery()
@@ -2394,37 +2550,37 @@ async def delete_category_endpoint(cat_id: str, user: Dict[str, Any] = Depends(r
 
 @app.get("/api/rules")
 async def get_rules_endpoint(user: Dict[str, Any] = Depends(require_auth)):
-    return store.get_rules()
+    return await asyncio.to_thread(store.get_rules)
 
 
 @app.post("/api/rules")
 async def save_rule_endpoint(data: RuleModel, user: Dict[str, Any] = Depends(require_admin)):
     rule_id = data.id or f"r_{int(time.time()*1000)}"
-    res = store.add_rule(rule_id, data.category_id, data.field, data.operator, data.value, data.priority)
+    res = await asyncio.to_thread(store.add_rule, rule_id, data.category_id, data.field, data.operator, data.value, data.priority)
     await refresh_discovery()
     return res
 
 
 @app.delete("/api/rules/{rule_id}")
 async def delete_rule_endpoint(rule_id: str, user: Dict[str, Any] = Depends(require_admin)):
-    store.delete_rule(rule_id)
+    await asyncio.to_thread(store.delete_rule, rule_id)
     await refresh_discovery()
     return {"status": "deleted", "id": rule_id}
 
 
 @app.get("/api/views")
 async def get_views_endpoint(user: Dict[str, Any] = Depends(require_auth)):
-    return store.get_views()
+    return await asyncio.to_thread(store.get_views)
 
 
 @app.post("/api/views")
 async def save_view_endpoint(data: ViewModel, user: Dict[str, Any] = Depends(require_admin)):
-    return store.save_view(data.id, data.name, data.filters, data.sort, data.group_by, data.view_type, data.columns)
+    return await asyncio.to_thread(store.save_view, data.id, data.name, data.filters, data.sort, data.group_by, data.view_type, data.columns)
 
 
 @app.delete("/api/views/{view_id}")
 async def delete_view_endpoint(view_id: str, user: Dict[str, Any] = Depends(require_admin)):
-    store.delete_view(view_id)
+    await asyncio.to_thread(store.delete_view, view_id)
     return {"status": "deleted", "id": view_id}
 
 
@@ -2503,7 +2659,7 @@ def _normalize_settings(raw: Dict[str, Any]) -> Dict[str, str]:
 
 @app.get("/api/settings")
 async def get_settings_endpoint(user: Dict[str, Any] = Depends(require_auth)):
-    settings = store.get_settings()
+    settings = await asyncio.to_thread(store.get_settings)
     if user.get("role") != "admin" and settings.get("webhook_url"):
         url = settings["webhook_url"]
         parsed = urlparse(url)
@@ -2522,8 +2678,10 @@ async def update_settings_endpoint(settings_dict: Dict[str, Any], user: Dict[str
         raise HTTPException(status_code=400, detail={"code": code, "message": msg})
 
     global _safe_mode_unlocked_at
-    for k, val_str in normalized.items():
-        store.set_setting(k, val_str)
+    def _persist_settings():
+        for k, val_str in normalized.items():
+            store.set_setting(k, val_str)
+    await asyncio.to_thread(_persist_settings)
     if "public_host" in normalized:
         _invalidate_public_host_cache()
     if "safe_mode" in normalized:
@@ -2531,9 +2689,12 @@ async def update_settings_endpoint(settings_dict: Dict[str, Any], user: Dict[str
             _safe_mode_unlocked_at = time.time()
         else:
             _safe_mode_unlocked_at = None
-        _broadcast_sse_message({"type": "update", **_safe_mode_sse_fields()})
-    store.log_audit_event(user=user.get("username", "admin"), action="settings_update", target=", ".join(sorted(normalized.keys())))
-    return store.get_settings()
+        safe_fields = await asyncio.to_thread(_safe_mode_sse_fields)
+        _broadcast_sse_message({"type": "update", **safe_fields})
+    def _log_and_read():
+        store.log_audit_event(user=user.get("username", "admin"), action="settings_update", target=", ".join(sorted(normalized.keys())))
+        return store.get_settings()
+    return await asyncio.to_thread(_log_and_read)
 
 
 @app.post("/api/settings/test-webhook")
@@ -2541,8 +2702,11 @@ async def test_webhook_endpoint(
     data: Optional[WebhookTestModel] = None,
     user: Dict[str, Any] = Depends(require_admin)
 ):
-    url = (data.url if data and data.url else store.get_setting("webhook_url", "")).strip()
-    w_type = (data.type if data and data.type else store.get_setting("webhook_type", "generic")).strip()
+    def _read_webhook_cfg():
+        w_url = (data.url if data and data.url else store.get_setting("webhook_url", "")).strip()
+        w_t = (data.type if data and data.type else store.get_setting("webhook_type", "generic")).strip()
+        return w_url, w_t
+    url, w_type = await asyncio.to_thread(_read_webhook_cfg)
     if not url:
         raise HTTPException(
             status_code=400,
@@ -2607,43 +2771,46 @@ async def export_data(
                 _csv_safe(a.get("status")),
                 _csv_safe(a.get("image") or a.get("process_name"))
             ])
-        store.log_event("export_data", f"Exported ports configuration in CSV format", actor=actor)
+        await asyncio.to_thread(store.log_event, "export_data", "Exported ports configuration in CSV format", actor=actor)
         return Response(content=out.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=portly-ports.csv"})
     elif format == "markdown":
         lines = ["# Portly - Ports Cheat Sheet\n", "| Port | Name | Source | Bind | Status |", "|---|---|---|---|---|"]
         for a in _cached_apps:
             lines.append(f"| `{_md_cell(a.get('port'))}` | **{_md_cell(a.get('name'))}** | {_md_cell(a.get('source'))} | `{_md_cell(a.get('bind'))}` | {_md_cell(a.get('status'))} |")
-        store.log_event("export_data", f"Exported ports configuration in Markdown format", actor=actor)
+        await asyncio.to_thread(store.log_event, "export_data", "Exported ports configuration in Markdown format", actor=actor)
         return Response(content="\n".join(lines), media_type="text/markdown", headers={"Content-Disposition": "attachment; filename=portly-ports.md"})
     else:
-        custom_apps = store.get_custom_apps()
-        settings = store.get_settings()
+        def _build_full_backup():
+            custom_apps = store.get_custom_apps()
+            settings = store.get_settings()
 
-        if not reveal_secrets:
-            sanitized_apps = []
-            for ca in custom_apps:
-                item = dict(ca)
-                if "env" in item and isinstance(item["env"], dict):
-                    item["env"] = {k: "********" for k in item["env"]}
-                if "custom_headers" in item and isinstance(item["custom_headers"], dict):
-                    item["custom_headers"] = {k: "********" for k in item["custom_headers"]}
-                sanitized_apps.append(item)
-            custom_apps = sanitized_apps
-            if "webhook_url" in settings and settings["webhook_url"]:
-                settings["webhook_url"] = "https://********"
+            if not reveal_secrets:
+                sanitized_apps = []
+                for ca in custom_apps:
+                    item = dict(ca)
+                    if "env" in item and isinstance(item["env"], dict):
+                        item["env"] = {k: "********" for k in item["env"]}
+                    if "custom_headers" in item and isinstance(item["custom_headers"], dict):
+                        item["custom_headers"] = {k: "********" for k in item["custom_headers"]}
+                    sanitized_apps.append(item)
+                custom_apps = sanitized_apps
+                if "webhook_url" in settings and settings["webhook_url"]:
+                    settings["webhook_url"] = "https://********"
 
-        store.log_event("export_data", f"Exported full system backup (reveal_secrets={reveal_secrets})", actor=actor)
+            store.log_event("export_data", f"Exported full system backup (reveal_secrets={reveal_secrets})", actor=actor)
 
-        backup = {
-            "categories": store.get_categories(),
-            "rules": store.get_rules(),
-            "custom_apps": custom_apps,
-            "views": store.get_views(),
-            "app_overrides": store.get_all_app_overrides(),
-            "settings": settings,
-            "port_reservations": store.get_port_reservations(),
-            "compose_stacks": store.get_compose_stacks(),
-        }
+            return {
+                "categories": store.get_categories(),
+                "rules": store.get_rules(),
+                "custom_apps": custom_apps,
+                "views": store.get_views(),
+                "app_overrides": store.get_all_app_overrides(),
+                "settings": settings,
+                "port_reservations": store.get_port_reservations(),
+                "compose_stacks": store.get_compose_stacks(),
+            }
+
+        backup = await asyncio.to_thread(_build_full_backup)
         return JSONResponse(content=backup)
 
 
@@ -2725,8 +2892,10 @@ async def import_data(backup: Dict[str, Any], user: Dict[str, Any] = Depends(req
 
     to_apply = dict(backup)
     to_apply["settings"] = normalized_settings
-    store.apply_import(to_apply)
-    store.log_audit_event(user=user.get("username", "admin"), action="import_backup", target="full system restore")
+    def _apply_and_log_import():
+        store.apply_import(to_apply)
+        store.log_audit_event(user=user.get("username", "admin"), action="import_backup", target="full system restore")
+    await asyncio.to_thread(_apply_and_log_import)
 
     global _safe_mode_unlocked_at
     if "public_host" in normalized_settings:
@@ -2740,7 +2909,7 @@ async def import_data(backup: Dict[str, Any], user: Dict[str, Any] = Depends(req
 # 12. Authentication & User Management Endpoints
 @app.get("/api/auth/me")
 async def auth_me(user: Optional[Dict[str, Any]] = Depends(get_current_user)):
-    user_count = store.get_user_count()
+    user_count = await asyncio.to_thread(store.get_user_count)
     return {
         "authenticated": user is not None and user.get("role") != "setup",
         "user": user if (user and user.get("role") != "setup") else None,
@@ -2758,7 +2927,7 @@ def _wants_token_in_body(request: Request) -> bool:
 
 @app.post("/api/auth/setup")
 async def auth_setup(data: SetupModel, request: Request, response: Response):
-    if store.get_user_count() > 0:
+    if await asyncio.to_thread(store.get_user_count) > 0:
         raise HTTPException(status_code=400, detail={"code": "SETUP_DONE", "message": "Admin account is already configured"})
 
     # Setup token verification if in server mode or remote access
@@ -2786,13 +2955,18 @@ async def auth_setup(data: SetupModel, request: Request, response: Response):
     pw_hash = await asyncio.to_thread(auth.hash_password, data.password)
     user_id = f"u_{uuid.uuid4().hex[:12]}"
     # Atomic first-run: concurrent requests must not both create an admin.
-    with _setup_lock:
-        if store.get_user_count() > 0:
-            raise HTTPException(status_code=400, detail={"code": "SETUP_DONE", "message": "Admin account is already configured"})
-        user = store.create_user(user_id, data.username, pw_hash, role="admin")
-        auth.consume_setup_token()
+    def _create_first_admin():
+        with _setup_lock:
+            if store.get_user_count() > 0:
+                return None
+            created = store.create_user(user_id, data.username, pw_hash, role="admin")
+            auth.consume_setup_token()
+            return created
+    user = await asyncio.to_thread(_create_first_admin)
+    if user is None:
+        raise HTTPException(status_code=400, detail={"code": "SETUP_DONE", "message": "Admin account is already configured"})
 
-    token = auth.create_session(user["id"], user["username"], role="admin")
+    token = await asyncio.to_thread(auth.create_session, user["id"], user["username"], role="admin")
     response.set_cookie(key="portly_session", value=token, httponly=True, samesite="lax", secure=_is_secure_request(request), max_age=86400 * 7, path="/")
     body = {"status": "ok", "username": user["username"], "role": "admin"}
     if _wants_token_in_body(request):
@@ -2811,7 +2985,7 @@ async def auth_login(data: LoginModel, request: Request, response: Response):
             detail={"code": "RATE_LIMITED", "message": "Too many failed login attempts. Please wait 15 minutes."}
         )
 
-    user = store.get_user(data.username)
+    user = await asyncio.to_thread(store.get_user, data.username)
     if not user:
         # Constant-time dummy verify to prevent user enumeration
         await asyncio.to_thread(auth.verify_dummy_password, data.password)
@@ -2820,12 +2994,14 @@ async def auth_login(data: LoginModel, request: Request, response: Response):
 
     if not await asyncio.to_thread(auth.verify_password, data.password, user["password_hash"]):
         auth.record_failed_login(ip, data.username)
-        store.log_event("auth.login_failed", f"Failed login for '{data.username}'", actor=data.username)
+        await asyncio.to_thread(store.log_event, "auth.login_failed", f"Failed login for '{data.username}'", actor=data.username)
         raise HTTPException(status_code=401, detail={"code": "INVALID_CREDENTIALS", "message": "Invalid username or password"})
 
     auth.clear_failed_login(data.username)
-    store.log_event("auth.login", f"User '{user['username']}' logged in", actor=user["username"])
-    token = auth.create_session(user["id"], user["username"], role=user.get("role", "admin"))
+    def _finish_login():
+        store.log_event("auth.login", f"User '{user['username']}' logged in", actor=user["username"])
+        return auth.create_session(user["id"], user["username"], role=user.get("role", "admin"))
+    token = await asyncio.to_thread(_finish_login)
     response.set_cookie(key="portly_session", value=token, httponly=True, samesite="lax", secure=_is_secure_request(request), max_age=86400 * 7, path="/")
     body = {"status": "ok", "username": user["username"], "role": user.get("role", "admin")}
     if _wants_token_in_body(request):
@@ -2836,7 +3012,7 @@ async def auth_login(data: LoginModel, request: Request, response: Response):
 @app.post("/api/auth/logout")
 async def auth_logout(response: Response, session_token: Optional[str] = Cookie(None, alias="portly_session")):
     if session_token:
-        auth.revoke_session(session_token)
+        await asyncio.to_thread(auth.revoke_session, session_token)
     response.delete_cookie(key="portly_session", path="/")
     return {"status": "logged_out"}
 
@@ -2844,7 +3020,7 @@ async def auth_logout(response: Response, session_token: Optional[str] = Cookie(
 # User Management Endpoints (S-5)
 @app.get("/api/users")
 async def list_users_endpoint(user: Dict[str, Any] = Depends(require_admin)):
-    return store.list_users()
+    return await asyncio.to_thread(store.list_users)
 
 
 @app.post("/api/users")
@@ -2857,14 +3033,17 @@ async def create_user_endpoint(data: UserCreateModel, user: Dict[str, Any] = Dep
     if role not in ("admin", "viewer"):
         raise HTTPException(status_code=400, detail={"code": "INVALID_ROLE", "message": "Role must be 'admin' or 'viewer'"})
 
-    existing = store.get_user(data.username)
+    existing = await asyncio.to_thread(store.get_user, data.username)
     if existing:
         raise HTTPException(status_code=400, detail={"code": "USER_EXISTS", "message": f"User '{data.username}' already exists."})
 
     user_id = f"u_{uuid.uuid4().hex[:12]}"
     pw_hash = await asyncio.to_thread(auth.hash_password, data.password)
-    created = store.create_user(user_id, data.username, pw_hash, role=role)
-    store.log_event("user.create", f"Created user {data.username} with role {role}", actor=user["username"])
+    def _create_and_log():
+        created_user = store.create_user(user_id, data.username, pw_hash, role=role)
+        store.log_event("user.create", f"Created user {data.username} with role {role}", actor=user["username"])
+        return created_user
+    created = await asyncio.to_thread(_create_and_log)
     return {"status": "ok", "user": created}
 
 
@@ -2873,13 +3052,15 @@ async def delete_user_endpoint(user_id: str, user: Dict[str, Any] = Depends(requ
     if user_id == user.get("user_id"):
         raise HTTPException(status_code=400, detail={"code": "CANNOT_DELETE_SELF", "message": "You cannot delete your own account."})
 
-    target_user = store.get_user_by_id(user_id)
+    target_user = await asyncio.to_thread(store.get_user_by_id, user_id)
     if not target_user:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "User not found."})
 
-    store.delete_user(user_id)
-    auth.revoke_all_sessions(user_id)
-    store.log_event("user.delete", f"Deleted user {target_user['username']} ({user_id})", actor=user["username"])
+    def _delete_and_log():
+        store.delete_user(user_id)
+        auth.revoke_all_sessions(user_id)
+        store.log_event("user.delete", f"Deleted user {target_user['username']} ({user_id})", actor=user["username"])
+    await asyncio.to_thread(_delete_and_log)
     return {"status": "deleted", "id": user_id}
 
 
@@ -2889,12 +3070,12 @@ async def update_user_role_endpoint(user_id: str, data: UserRoleModel, user: Dic
     if role not in ("admin", "viewer"):
         raise HTTPException(status_code=400, detail={"code": "INVALID_ROLE", "message": "Role must be 'admin' or 'viewer'"})
 
-    target_user = store.get_user_by_id(user_id)
+    target_user = await asyncio.to_thread(store.get_user_by_id, user_id)
     if not target_user:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "User not found."})
 
     if role == "viewer":
-        users = store.list_users()
+        users = await asyncio.to_thread(store.list_users)
         listed = next((u for u in users if u.get("id") == user_id), None)
         if listed and listed.get("role") == "admin" and sum(1 for u in users if u.get("role") == "admin") <= 1:
             raise HTTPException(
@@ -2902,9 +3083,11 @@ async def update_user_role_endpoint(user_id: str, data: UserRoleModel, user: Dic
                 detail={"code": "LAST_ADMIN", "message": "Cannot demote the last remaining admin."}
             )
 
-    store.update_user_role(user_id, role)
-    auth.revoke_all_sessions(user_id)
-    store.log_event("user.role_change", f"Changed role of user {target_user['username']} to {role}", actor=user["username"])
+    def _update_role_and_log():
+        store.update_user_role(user_id, role)
+        auth.revoke_all_sessions(user_id)
+        store.log_event("user.role_change", f"Changed role of user {target_user['username']} to {role}", actor=user["username"])
+    await asyncio.to_thread(_update_role_and_log)
     return {"status": "updated", "id": user_id, "role": role}
 
 
@@ -2921,7 +3104,7 @@ async def update_user_password_endpoint(
     if not is_admin and not is_self:
         raise HTTPException(status_code=403, detail={"code": "FORBIDDEN", "message": "You can only update your own password."})
 
-    target_user = store.get_user_by_id(user_id)
+    target_user = await asyncio.to_thread(store.get_user_by_id, user_id)
     if not target_user:
         raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "User not found."})
 
@@ -2935,13 +3118,17 @@ async def update_user_password_endpoint(
         raise HTTPException(status_code=400, detail={"code": "WEAK_PASSWORD", "message": pw_err})
 
     pw_hash = await asyncio.to_thread(auth.hash_password, data.new_password)
-    store.update_user_password(user_id, pw_hash)
-    auth.revoke_all_sessions(user_id)
-    store.log_event("user.password_change", f"Password changed for user {target_user['username']}", actor=user["username"])
-    if is_self:
+    def _update_pw_and_log():
+        store.update_user_password(user_id, pw_hash)
+        auth.revoke_all_sessions(user_id)
+        store.log_event("user.password_change", f"Password changed for user {target_user['username']}", actor=user["username"])
+        if is_self:
+            return auth.create_session(target_user["id"], target_user["username"], role=target_user.get("role", "admin"))
+        return None
+    token = await asyncio.to_thread(_update_pw_and_log)
+    if is_self and token:
         # Keep the current browser signed in with a fresh session; all other
         # sessions (other browsers) were revoked above.
-        token = auth.create_session(target_user["id"], target_user["username"], role=target_user.get("role", "admin"))
         response.set_cookie(key="portly_session", value=token, httponly=True, samesite="lax", secure=_is_secure_request(request), max_age=86400 * 7, path="/")
     return {"status": "updated"}
 
@@ -2953,7 +3140,7 @@ async def get_audit_logs_endpoint(
     event_type: Optional[str] = None,
     user: Dict[str, Any] = Depends(require_admin)
 ):
-    return store.get_events(limit=limit, event_type=event_type)
+    return await asyncio.to_thread(store.get_events, limit=limit, event_type=event_type)
 
 
 # 13. Real-time SSE Stream
@@ -2967,12 +3154,19 @@ async def sse_stream(request: Request, user: Dict[str, Any] = Depends(require_au
     # Build the snapshot BEFORE registering: a failure here must not leak a
     # queue that no generator will ever clean up.
     docker_running = sum(1 for a in _cached_apps if a.get("source") == "docker" and a.get("status") == "up")
-    initial_stats = get_current_stats(containers_running=docker_running, listening_count=len(_cached_apps), conflict_count=len(_cached_conflicts))
-    docker_avail, docker_err = is_docker_available()
+    initial_stats = await asyncio.to_thread(
+        get_current_stats,
+        containers_running=docker_running,
+        listening_count=len(_cached_apps),
+        conflict_count=len(_cached_conflicts),
+    )
+    docker_avail, docker_err = await asyncio.to_thread(is_docker_available)
+    safe_mode_fields = await asyncio.to_thread(_safe_mode_sse_fields)
+    safe_apps = [redact_app_for_summary(a) for a in _cached_apps]
 
     initial_payload = {
         "type": "snapshot",
-        "apps": [redact_app_for_summary(a) for a in _cached_apps],
+        "apps": safe_apps,
         "conflicts": _cached_conflicts,
         "stats": initial_stats,
         "docker_status": {
@@ -2980,7 +3174,8 @@ async def sse_stream(request: Request, user: Dict[str, Any] = Depends(require_au
             "message": docker_err,
         },
         "last_scan": _last_scan_time,
-        **_safe_mode_sse_fields(),
+        "app_metrics": _build_app_metrics(safe_apps),
+        **safe_mode_fields,
     }
     initial_msg = json.dumps(initial_payload)
 
@@ -2996,8 +3191,8 @@ async def sse_stream(request: Request, user: Dict[str, Any] = Depends(require_au
                 try:
                     data = await asyncio.wait_for(q.get(), timeout=15.0)
                     yield {
-                        "event": "message",
-                        "data": data
+                        "event": _sse_event_name(data),
+                        "data": data,
                     }
                 except asyncio.TimeoutError:
                     yield {

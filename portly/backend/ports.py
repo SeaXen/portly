@@ -96,7 +96,107 @@ def can_bind_port(port: int, bind_ip: str = "0.0.0.0", proto: str = "tcp") -> Tu
             pass
 
 
-def check_port_availability(port: int, bind_ip: str = "0.0.0.0", proto: str = "tcp", store: Optional[Any] = None) -> Dict[str, Any]:
+def _docker_port_claims(containers: List[Any], proto: str) -> Dict[int, str]:
+    """Map host ports claimed by Docker containers (running or stopped) for proto."""
+    claims: Dict[int, str] = {}
+    target_proto = proto.lower()
+    for c in containers:
+        attrs = getattr(c, "attrs", None) or {}
+        ports_map = attrs.get("NetworkSettings", {}).get("Ports") or {}
+        if not ports_map or not any(ports_map.values()):
+            ports_map = attrs.get("HostConfig", {}).get("PortBindings") or {}
+
+        for c_spec, host_maps in ports_map.items():
+            if not host_maps:
+                continue
+            spec_proto = c_spec.split("/")[1] if "/" in c_spec else "tcp"
+            if spec_proto.lower() != target_proto:
+                continue
+            for m in host_maps:
+                try:
+                    hp = int(m.get("HostPort", 0))
+                    if hp > 0 and hp not in claims:
+                        status_note = " (stopped)" if str(getattr(c, "status", "")).lower() != "running" else ""
+                        claims[hp] = f"Claimed by container '{c.name}'{status_note}"
+                except (ValueError, TypeError):
+                    pass
+    return claims
+
+
+def _normalize_port_snapshot(snapshot: Any) -> Dict[str, Any]:
+    """Normalize either a snapshot dict or a 3-tuple (reservations, host_ports, docker_containers)."""
+    if isinstance(snapshot, tuple) and len(snapshot) == 3:
+        res, host_ports, containers = snapshot
+        return {
+            "reservations": list(res or []),
+            "host_ports": list(host_ports or []),
+            "docker_containers": list(containers or []),
+        }
+    if isinstance(snapshot, dict):
+        normalized = dict(snapshot)
+        normalized.setdefault("host_ports", [])
+        normalized.setdefault("docker_containers", [])
+        return normalized
+    raise ValueError("snapshot must be a dict or (reservations, host_ports, docker_containers) tuple")
+
+
+def _resolve_reservations(store: Optional[Any], snap: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Return port reservations from snapshot when provided, else from store."""
+    if snap is not None and "reservations" in snap:
+        return list(snap["reservations"] or [])
+    if store is not None and hasattr(store, "get_port_reservations"):
+        try:
+            return list(store.get_port_reservations())
+        except Exception:
+            return []
+    return []
+
+
+def _resolve_docker_claims(proto: str, snap: Optional[Dict[str, Any]] = None) -> Dict[int, str]:
+    """Return claimed Docker host ports for proto from snapshot or live daemon."""
+    if snap is not None:
+        return _docker_port_claims(snap["docker_containers"], proto)
+    docker_avail, _ = is_docker_available()
+    if not docker_avail:
+        return {}
+    try:
+        client = get_docker_client()
+        if client:
+            return _docker_port_claims(client.containers.list(all=True), proto)
+    except Exception:
+        pass
+    return {}
+
+
+def _capture_port_snapshot(store: Optional[Any] = None) -> Dict[str, Any]:
+    """Capture reservations, host listening sockets, and Docker containers once."""
+    reservations = _resolve_reservations(store)
+    host_ports = discover_host_ports()
+
+    docker_containers: List[Any] = []
+    docker_avail, _ = is_docker_available()
+    if docker_avail:
+        try:
+            client = get_docker_client()
+            if client:
+                docker_containers = list(client.containers.list(all=True))
+        except Exception:
+            docker_containers = []
+
+    return {
+        "reservations": reservations,
+        "host_ports": host_ports,
+        "docker_containers": docker_containers,
+    }
+
+
+def check_port_availability(
+    port: int,
+    bind_ip: str = "0.0.0.0",
+    proto: str = "tcp",
+    store: Optional[Any] = None,
+    snapshot: Optional[Any] = None,
+) -> Dict[str, Any]:
     """
     Comprehensive availability check:
     0. Active port reservation check
@@ -107,20 +207,18 @@ def check_port_availability(port: int, bind_ip: str = "0.0.0.0", proto: str = "t
     if port < 1 or port > 65535:
         return {"free": False, "available": False, "used_by": "Invalid port number (must be 1-65535)"}
 
+    snap = _normalize_port_snapshot(snapshot) if snapshot is not None else None
+
     # 0. Active port reservation check
-    if store is not None and hasattr(store, "get_port_reservations"):
-        try:
-            for r in store.get_port_reservations():
-                if r["port"] == port and r.get("proto", "tcp").lower() == proto.lower():
-                    return {
-                        "free": False,
-                        "available": False,
-                        "used_by": f"Reserved for '{r['name']}' ({r.get('service') or 'Intent Registry'})",
-                        "reserved": True,
-                        "reservation": r,
-                    }
-        except Exception:
-            pass
+    for r in _resolve_reservations(store, snap):
+        if r["port"] == port and r.get("proto", "tcp").lower() == proto.lower():
+            return {
+                "free": False,
+                "available": False,
+                "used_by": f"Reserved for '{r['name']}' ({r.get('service') or 'Intent Registry'})",
+                "reserved": True,
+                "reservation": r,
+            }
 
     # 1. Bind check
     can_bind, bind_err = can_bind_port(port, bind_ip, proto=proto)
@@ -128,82 +226,44 @@ def check_port_availability(port: int, bind_ip: str = "0.0.0.0", proto: str = "t
         return {"free": False, "available": False, "used_by": bind_err}
 
     # 2. Host socket check
-    in_table, table_err = is_port_in_socket_table(port, proto=proto)
+    if snap is not None:
+        in_table, table_err = is_port_in_socket_table(port, host_ports=snap["host_ports"], proto=proto)
+    else:
+        in_table, table_err = is_port_in_socket_table(port, proto=proto)
     if in_table:
         return {"free": False, "available": False, "used_by": table_err}
 
     # 3. Docker check across running and stopped containers
-    docker_avail, _ = is_docker_available()
-    if docker_avail:
-        try:
-            client = get_docker_client()
-            if client:
-                for c in client.containers.list(all=True):
-                    # Check NetworkSettings first, fallback to HostConfig.PortBindings for stopped
-                    ports = c.attrs.get("NetworkSettings", {}).get("Ports") or {}
-                    if not ports or not any(ports.values()):
-                        ports = c.attrs.get("HostConfig", {}).get("PortBindings") or {}
-
-                    for c_spec, host_maps in ports.items():
-                        if not host_maps:
-                            continue
-                        spec_proto = c_spec.split("/")[1] if "/" in c_spec else "tcp"
-                        if spec_proto.lower() != proto.lower():
-                            continue
-                        for m in host_maps:
-                            try:
-                                if int(m.get("HostPort", 0)) == port:
-                                    status_note = " (stopped)" if c.status.lower() != "running" else ""
-                                    return {"free": False, "available": False, "used_by": f"Claimed by container '{c.name}'{status_note}"}
-                            except (ValueError, TypeError):
-                                pass
-        except Exception:
-            pass
+    claims = _resolve_docker_claims(proto, snap)
+    if port in claims:
+        return {"free": False, "available": False, "used_by": claims[port]}
 
     return {"free": True, "available": True, "used_by": ""}
 
 
-def suggest_free_ports(start_port: int = 3000, count: int = 5, bind_ip: str = "0.0.0.0", proto: str = "tcp", store: Optional[Any] = None) -> List[int]:
+def suggest_free_ports(
+    start_port: int = 3000,
+    count: int = 5,
+    bind_ip: str = "0.0.0.0",
+    proto: str = "tcp",
+    store: Optional[Any] = None,
+    snapshot: Optional[Any] = None,
+) -> List[int]:
     """Scans and returns the next N free ports efficiently without repetitive heavy queries."""
     free_ports: List[int] = []
     current = max(1024, start_port)
-    host_listeners = discover_host_ports()
+    snap = _normalize_port_snapshot(snapshot) if snapshot is not None else None
+    host_listeners = snap["host_ports"] if snap is not None else discover_host_ports()
     target_proto = proto.lower()
     used_ports = {h["port"] for h in host_listeners if h.get("proto", "tcp").lower() == target_proto}
 
     # Reserved ports are not free even when nothing is listening yet.
-    if store is not None and hasattr(store, "get_port_reservations"):
-        try:
-            used_ports |= {r["port"] for r in store.get_port_reservations() if r.get("proto", "tcp").lower() == target_proto}
-        except Exception:
-            pass
+    used_ports |= {
+        r["port"] for r in _resolve_reservations(store, snap) if r.get("proto", "tcp").lower() == target_proto
+    }
 
     # Query Docker mapped ports once if available
-    docker_avail, _ = is_docker_available()
-    if docker_avail:
-        try:
-            client = get_docker_client()
-            if client:
-                for c in client.containers.list(all=True):
-                    ports = c.attrs.get("NetworkSettings", {}).get("Ports") or {}
-                    if not ports or not any(ports.values()):
-                        ports = c.attrs.get("HostConfig", {}).get("PortBindings") or {}
-
-                    for c_spec, host_maps in ports.items():
-                        if not host_maps:
-                            continue
-                        spec_proto = c_spec.split("/")[1] if "/" in c_spec else "tcp"
-                        if spec_proto.lower() != target_proto:
-                            continue
-                        for m in host_maps:
-                            try:
-                                hp = int(m.get("HostPort", 0))
-                                if hp > 0:
-                                    used_ports.add(hp)
-                            except (ValueError, TypeError):
-                                pass
-        except Exception:
-            pass
+    used_ports |= set(_resolve_docker_claims(target_proto, snap).keys())
 
     while len(free_ports) < count and current < 65535:
         if current not in used_ports:
@@ -221,6 +281,7 @@ def check_preflight_collisions(
     command: Optional[str] = None,
     ports: Optional[List[int]] = None,
     store: Optional[Any] = None,
+    snapshot: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Pre-flight port collision detector:
@@ -308,17 +369,29 @@ def check_preflight_collisions(
 
     results = []
     has_conflicts = False
+    snap = (
+        _normalize_port_snapshot(snapshot)
+        if snapshot is not None
+        else (_capture_port_snapshot(store) if extracted_ports else None)
+    )
 
     for req in extracted_ports:
         port = req["host_port"]
         bind = req["bind"]
         proto = req["proto"]
-        avail = check_port_availability(port, bind, proto=proto, store=store)
+        avail = check_port_availability(port, bind, proto=proto, store=store, snapshot=snap)
         is_free = avail["free"]
         suggestion = None
         if not is_free:
             has_conflicts = True
-            sug = suggest_free_ports(start_port=port + 1, count=1, bind_ip=bind, proto=proto)
+            sug = suggest_free_ports(
+                start_port=port + 1,
+                count=1,
+                bind_ip=bind,
+                proto=proto,
+                store=store,
+                snapshot=snap,
+            )
             suggestion = sug[0] if sug else None
 
         results.append({
