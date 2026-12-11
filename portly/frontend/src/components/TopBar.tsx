@@ -1,58 +1,127 @@
 import React, { useRef, useState } from 'react';
 import { api } from '../api';
+import { useTelemetry } from '../state/TelemetryContext';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Dropdown } from './Dropdown';
+import { Icon } from './Icon';
 import { useToast } from './Toast';
 
-interface TopBarProps {
+export interface TopBarProps {
   title: string;
-  search: string;
-  onSearchChange: (val: string) => void;
+  search?: string;
+  onSearchChange?: (val: string) => void;
   onOpenCommandPalette: () => void;
   onOpenAddApp: () => void;
-  onTriggerScan: () => void;
+  onTriggerScan: () => void | Promise<void>;
   theme: string;
   onToggleTheme: () => void;
-  lastScanTime: number;
+  lastScanTime?: number;
   kioskMode?: boolean;
   onToggleKiosk?: () => void;
   user?: any;
   onOpenUserManagement?: () => void;
   onLogout?: () => void;
   readOnly?: boolean;
+  onOpenSystemDrawer?: () => void;
+  onOpenMobileMenu?: () => void;
+  scanning?: boolean;
+}
+
+function ThemeIcon({ theme }: { theme: string }) {
+  switch (theme) {
+    case 'dark':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z" />
+        </svg>
+      );
+    case 'light':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <line x1="12" y1="2" x2="12" y2="4" />
+          <line x1="12" y1="20" x2="12" y2="22" />
+          <line x1="4.93" y1="4.93" x2="6.34" y2="6.34" />
+          <line x1="17.66" y1="17.66" x2="19.07" y2="19.07" />
+          <line x1="2" y1="12" x2="4" y2="12" />
+          <line x1="20" y1="12" x2="22" y2="12" />
+          <line x1="4.93" y1="19.07" x2="6.34" y2="17.66" />
+          <line x1="17.66" y1="6.34" x2="19.07" y2="4.93" />
+        </svg>
+      );
+    case 'oled':
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" />
+        </svg>
+      );
+    default:
+      return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2" y="3" width="20" height="14" rx="2" />
+          <line x1="8" y1="21" x2="16" y2="21" />
+          <line x1="12" y1="17" x2="12" y2="21" />
+        </svg>
+      );
+  }
+}
+
+function metricSeverityClass(percent?: number): string {
+  if (typeof percent !== 'number') return '';
+  if (percent >= 90) return ' is-danger';
+  if (percent >= 75) return ' is-warn';
+  return '';
+}
+
+function formatMetricPercent(percent?: number, fallback?: string): string {
+  if (typeof percent === 'number' && Number.isFinite(percent)) {
+    return `${Math.round(percent)}%`;
+  }
+  return fallback || '—';
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   title,
-  search,
-  onSearchChange,
+  search = '',
   onOpenCommandPalette,
   onOpenAddApp,
   onTriggerScan,
   theme,
   onToggleTheme,
-  lastScanTime,
+  lastScanTime: propLastScanTime,
   kioskMode,
   onToggleKiosk,
   user,
-  onOpenUserManagement,
   onLogout,
   readOnly = false,
+  onOpenSystemDrawer,
+  onOpenMobileMenu,
+  scanning: controlledScanning,
 }) => {
-  const [showExportMenu, setShowExportMenu] = useState(false);
-  const [scanning, setScanning] = useState(false);
+  const { stats, lastScanTime: streamLastScanTime, streamDown } = useTelemetry();
+  const [internalScanning, setInternalScanning] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<any>(null);
   const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { success, error } = useToast();
 
+  const isScanning = controlledScanning ?? internalScanning;
+  const effectiveLastScan = propLastScanTime ?? streamLastScanTime;
+  const secondsAgo =
+    effectiveLastScan > 0 ? Math.max(1, Math.round(Date.now() / 1000 - effectiveLastScan)) : 1;
+
   const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    file.text().then((text) => {
-      setPendingBackup(JSON.parse(text));
-      setShowRestoreConfirm(true);
-    }).catch((err: any) => error(`Restore failed: Invalid backup file (${err.message})`));
+    file
+      .text()
+      .then((text) => {
+        setPendingBackup(JSON.parse(text));
+        setShowRestoreConfirm(true);
+      })
+      .catch((err: any) => error(`Restore failed: Invalid backup file (${err.message})`));
   };
 
   const resetFileInput = () => {
@@ -74,414 +143,251 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
   };
 
-  const secondsAgo = lastScanTime > 0 ? Math.max(1, Math.round((Date.now() / 1000) - lastScanTime)) : 1;
-
   const handleScan = async () => {
-    setScanning(true);
+    if (isScanning) return;
+    setInternalScanning(true);
     try {
       await onTriggerScan();
     } finally {
-      setTimeout(() => setScanning(false), 600);
+      setTimeout(() => setInternalScanning(false), 600);
     }
   };
 
+  const themeTitle =
+    theme === 'dark'
+      ? 'Theme: Obsidian Dark (switch to Light)'
+      : theme === 'light'
+        ? 'Theme: Daylight Paper (switch to OLED)'
+        : theme === 'oled'
+          ? 'Theme: Pure OLED (switch to System)'
+          : 'Theme: System (switch to Dark)';
+
+  const cpuVal = formatMetricPercent(stats?.cpu?.percent, stats?.cpu?.value);
+  const ramVal = formatMetricPercent(stats?.memory?.percent, stats?.memory?.value);
+  const diskVal = formatMetricPercent(stats?.disk?.percent, stats?.disk?.value);
+  const upVal = stats?.listening?.value ?? '—';
+
   return (
-    <div className="c068" style={{ width: '100%' }}>
-      {/* Title & Live Status */}
-      <div className="c069">
-        <h1 className="c070">{title}</h1>
-        <span className="c071">
-          <span className="live-dot" style={{ marginRight: '6px' }} />
-          Live · {secondsAgo}s ago
+    <header className="app-topbar">
+      {/* Left: Mobile menu, Title & Live status */}
+      <div className="topbar-left">
+        {onOpenMobileMenu && (
+          <button
+            type="button"
+            className="topbar-menu-btn"
+            aria-label="Open navigation menu"
+            onClick={onOpenMobileMenu}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+        )}
+
+        <h1 className="topbar-title">{title}</h1>
+
+        <span className={`topbar-live-pill${streamDown ? ' is-offline' : ''}`}>
+          <span className="topbar-live-dot" aria-hidden="true" />
+          <span className="mono-num">
+            {streamDown ? 'Reconnecting' : `Live · ${secondsAgo}s`}
+          </span>
         </span>
       </div>
 
-      {/* Search & Actions */}
-      <div className="c073" style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '8px' }}>
+      {/* Center: Command Palette / Search trigger */}
+      <div className="topbar-center">
         <button
           type="button"
-          className="c077 topbar-search-compact"
-          aria-label="Search ports, apps, containers"
-          title="Search (Ctrl+K)"
+          className="topbar-search-trigger"
+          aria-label="Search services, ports, commands"
+          title="Search or run command (⌘K / Ctrl+K)"
           onClick={onOpenCommandPalette}
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7"></circle>
-            <path d="m20 20-3.5-3.5"></path>
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
           </svg>
+          <span className="topbar-search-placeholder">
+            {search ? `Filter: ${search}` : 'Search services, ports, commands…'}
+          </span>
+          <kbd className="kbd">⌘K</kbd>
         </button>
+      </div>
 
-        <label className="c074 topbar-search-label" style={{ cursor: 'text' }}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--muted)' }}>
-            <circle cx="11" cy="11" r="7"></circle>
-            <path d="m20 20-3.5-3.5"></path>
-          </svg>
-          <input
-            type="text"
-            name="search"
-            aria-label="Search ports, apps, containers"
-            placeholder="Search ports, apps, containers…"
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            className="c075"
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <button
-            type="button"
-            className="c076"
-            onClick={onOpenCommandPalette}
-            style={{ cursor: 'pointer', background: 'transparent', color: 'var(--muted)' }}
-            title="Press Ctrl+K or Cmd+K"
-          >
-            Ctrl&nbsp;K
-          </button>
-        </label>
-
-        {/* Theme Toggle */}
+      {/* Right: Telemetry Ribbon + Utility Controls + Add App */}
+      <div className="topbar-right">
         <button
           type="button"
-          className="c077"
-          aria-label="Toggle theme"
-          onClick={onToggleTheme}
-          title={
-            theme === 'dark'
-              ? 'Switch to light theme'
-              : theme === 'light'
-              ? 'Switch to OLED theme'
-              : theme === 'oled'
-              ? 'Switch to system theme'
-              : 'Switch to dark theme'
-          }
-          style={{ width: '36px', height: '36px', borderRadius: '9px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          className="telemetry-ribbon"
+          onClick={onOpenSystemDrawer}
+          aria-label="Open system hardware details"
+          title="Open System Hardware Drawer"
         >
-          {theme === 'dark' ? (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"></path>
-            </svg>
-          ) : (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="5"></circle>
-              <line x1="12" y1="1" x2="12" y2="3"></line>
-              <line x1="12" y1="21" x2="12" y2="23"></line>
-              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-              <line x1="1" y1="12" x2="3" y2="12"></line>
-              <line x1="21" y1="12" x2="23" y2="12"></line>
-              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-            </svg>
-          )}
+          <span className="telemetry-item">
+            <span className="telemetry-label">CPU</span>
+            <span className={`telemetry-value${metricSeverityClass(stats?.cpu?.percent)}`}>
+              {cpuVal}
+            </span>
+          </span>
+          <span className="telemetry-sep telemetry-ram-sep" aria-hidden="true">·</span>
+          <span className="telemetry-item telemetry-ram">
+            <span className="telemetry-label">RAM</span>
+            <span className={`telemetry-value${metricSeverityClass(stats?.memory?.percent)}`}>
+              {ramVal}
+            </span>
+          </span>
+          <span className="telemetry-sep telemetry-disk-sep" aria-hidden="true">·</span>
+          <span className="telemetry-item telemetry-disk">
+            <span className="telemetry-label">Disk</span>
+            <span className={`telemetry-value${metricSeverityClass(stats?.disk?.percent)}`}>
+              {diskVal}
+            </span>
+          </span>
+          <span className="telemetry-sep" aria-hidden="true">·</span>
+          <span className="telemetry-item">
+            <span className="telemetry-value">{upVal}</span>
+            <span className="telemetry-label">Up</span>
+          </span>
         </button>
 
-        {/* Kiosk Mode Toggle */}
+        <button
+          type="button"
+          className="btn-icon"
+          aria-label="Cycle theme"
+          title={themeTitle}
+          data-theme-icon={theme}
+          onClick={onToggleTheme}
+        >
+          <ThemeIcon theme={theme} />
+        </button>
+
         {onToggleKiosk && (
           <button
             type="button"
-            className="c077 topbar-kiosk"
-            aria-label="Toggle Kiosk mode"
-            onClick={onToggleKiosk}
+            className="btn-icon"
+            aria-label={kioskMode ? 'Exit kiosk mode' : 'Enter kiosk mode'}
+            aria-pressed={Boolean(kioskMode)}
             title={kioskMode ? 'Exit Kiosk Mode (Shift+K)' : 'Kiosk / Wall Display Mode (Shift+K)'}
-            style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '9px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: kioskMode ? 'var(--success)' : 'inherit',
-              borderColor: kioskMode ? 'rgba(94, 234, 212, 0.3)' : undefined,
-            }}
+            onClick={onToggleKiosk}
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-              <line x1="8" y1="21" x2="16" y2="21"></line>
-              <line x1="12" y1="17" x2="12" y2="21"></line>
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+              <line x1="8" y1="21" x2="16" y2="21" />
+              <line x1="12" y1="17" x2="12" y2="21" />
             </svg>
           </button>
         )}
 
-        {/* Export Button with Dropdown */}
         {!readOnly && (
-        <div style={{ position: 'relative' }}>
           <button
             type="button"
-            className="c078"
-            onClick={() => setShowExportMenu(!showExportMenu)}
-            style={{ height: '36px', padding: '0 12px', gap: '6px', fontSize: '13px' }}
+            className={`btn-icon${isScanning ? ' is-loading' : ''}`}
+            aria-label={isScanning ? 'Scanning services' : 'Scan now'}
+            title="Rescan sockets and Docker containers"
+            disabled={isScanning}
+            onClick={handleScan}
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 4v11M7 11l5 5 5-5M4 20h16"></path>
-            </svg>
-            Export
+            <Icon name="refresh" size={15} className={isScanning ? 'spin' : undefined} />
           </button>
-
-          {showExportMenu && (
-            <div
-              style={{
-                position: 'absolute',
-                top: '42px',
-                right: 0,
-                background: 'var(--surface-2)',
-                border: '1px solid rgba(255,255,255,0.12)',
-                borderRadius: '10px',
-                padding: '6px',
-                zIndex: 100,
-                boxShadow: '0 12px 32px rgba(0,0,0,0.6)',
-                minWidth: '170px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '2px',
-              }}
-              onMouseLeave={() => setShowExportMenu(false)}
-            >
-              <a
-                href={api.exportUrl('csv')}
-                download="portly-ports.csv"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '8px 12px',
-                  borderRadius: '6px',
-                  color: 'var(--text)',
-                  fontSize: '13px',
-                  textDecoration: 'none',
-                  transition: 'background 0.1s',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.06)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                onClick={() => setShowExportMenu(false)}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--accent)' }}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="13"></line><line x1="8" y1="17" x2="16" y2="17"></line></svg> CSV Table
-              </a>
-              <a
-                href={api.exportUrl('markdown')}
-                download="portly-ports.md"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '8px 12px',
-                  borderRadius: '6px',
-                  color: 'var(--text)',
-                  fontSize: '13px',
-                  textDecoration: 'none',
-                  transition: 'background-color 0.1s',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.06)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                onClick={() => setShowExportMenu(false)}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--success)' }}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg> Markdown Sheet
-              </a>
-              <a
-                href={api.exportUrl('json')}
-                download="portly-backup.json"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '8px 12px',
-                  borderRadius: '6px',
-                  color: 'var(--text)',
-                  fontSize: '13px',
-                  textDecoration: 'none',
-                  transition: 'background-color 0.1s',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.06)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                onClick={() => setShowExportMenu(false)}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--warning)' }}><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg> Full JSON Backup
-              </a>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/json,.json"
-                onChange={handleImport}
-                style={{ display: 'none' }}
-                aria-label="Restore backup file"
-              />
-              <button
-                type="button"
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 12px',
-                  borderRadius: '6px', color: 'var(--text)', fontSize: '13px',
-                  background: 'transparent', border: 'none', cursor: 'pointer', width: '100%', textAlign: 'left',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.06)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                onClick={() => { setShowExportMenu(false); fileInputRef.current?.click(); }}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--success)' }}><path d="M12 4v11M7 11l5 5 5-5M4 20h16"></path></svg> Restore Backup
-              </button>
-            </div>
-          )}
-        </div>
         )}
 
-        {/* Scan Now Button (Utility) */}
         {!readOnly && (
-        <button
-          type="button"
-          onClick={handleScan}
-          disabled={scanning}
-          style={{
-            height: '36px',
-            padding: '0 12px',
-            borderRadius: '9px',
-            background: 'rgba(255,255,255,0.05)',
-            border: '1px solid rgba(255,255,255,0.09)',
-            color: 'var(--text)',
-            fontSize: '13px',
-            fontWeight: 500,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            cursor: scanning ? 'not-allowed' : 'pointer',
-            transition: 'background-color 0.15s, border-color 0.15s',
-          }}
-          onMouseEnter={(e) => {
-            if (!scanning) e.currentTarget.style.background = 'rgba(255,255,255,0.09)';
-          }}
-          onMouseLeave={(e) => {
-            if (!scanning) e.currentTarget.style.background = 'rgba(255,255,255,0.05)';
-          }}
-          title="Rescan sockets and Docker containers"
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            style={{
-              animation: scanning ? 'spin 1s linear infinite' : 'none',
-              color: 'var(--accent)',
-            }}
-          >
-            <path d="M21 12a9 9 0 1 1-3-6.7"></path>
-            <path d="M21 4v5h-5"></path>
-          </svg>
-          <span className="topbar-scan-label">{scanning ? 'Scanning…' : 'Scan Now'}</span>
-        </button>
-        )}
-
-        {/* Users & Audit Button for Admins */}
-        {user?.role === 'admin' && onOpenUserManagement && (
-          <button
-            type="button"
-            onClick={onOpenUserManagement}
-            title="User Management & Audit Logs"
-            style={{
-              height: '36px',
-              padding: '0 12px',
-              borderRadius: '9px',
-              background: 'rgba(140, 158, 255, 0.1)',
-              border: '1px solid rgba(140, 158, 255, 0.3)',
-              color: 'var(--accent)',
-              fontSize: '13px',
-              fontWeight: 500,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              cursor: 'pointer',
-            }}
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-              <circle cx="9" cy="7" r="4"></circle>
-              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-            </svg>
-            <span className="topbar-users-label">Users &amp; Audit</span>
-          </button>
-        )}
-
-        {/* User Info & Sign Out */}
-        {user && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingLeft: '4px' }}>
-            <span
-              className="topbar-user-badge"
-              style={{
-                fontSize: '12px',
-                color: 'var(--muted)',
-                background: 'rgba(255,255,255,0.05)',
-                padding: '4px 10px',
-                borderRadius: '6px',
-                border: '1px solid rgba(255,255,255,0.08)',
-              }}
-            >
-              {user.username} <span style={{ color: user.role === 'admin' ? 'var(--accent)' : 'var(--success)', marginLeft: 4 }}>({user.role})</span>
-            </span>
-            {onLogout && (
+          <Dropdown
+            ariaLabel="Export and backup"
+            trigger={
               <button
                 type="button"
-                onClick={onLogout}
-                title="Sign Out"
-                aria-label="Sign Out"
-                style={{
-                  height: '36px',
-                  width: '36px',
-                  borderRadius: '9px',
-                  background: 'rgba(255,255,255,0.05)',
-                  border: '1px solid rgba(255,255,255,0.08)',
-                  color: 'var(--muted)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                }}
+                className="btn-icon"
+                aria-label="Export or restore backup"
+                title="Export or restore backup"
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-                  <polyline points="16 17 21 12 16 7"></polyline>
-                  <line x1="21" y1="12" x2="9" y2="12"></line>
+                  <path d="M12 4v11M7 11l5 5 5-5M4 20h16" />
                 </svg>
               </button>
+            }
+          >
+            {({ close }) => (
+              <>
+                <a
+                  href={api.exportUrl('csv')}
+                  download="portly-ports.csv"
+                  className="dropdown-item"
+                  onClick={close}
+                >
+                  <span>CSV Table</span>
+                </a>
+                <a
+                  href={api.exportUrl('markdown')}
+                  download="portly-ports.md"
+                  className="dropdown-item"
+                  onClick={close}
+                >
+                  <span>Markdown Sheet</span>
+                </a>
+                <a
+                  href={api.exportUrl('json')}
+                  download="portly-backup.json"
+                  className="dropdown-item"
+                  onClick={close}
+                >
+                  <span>Full JSON Backup</span>
+                </a>
+                <div className="dropdown-divider" />
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    close();
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  <span>Restore Backup</span>
+                </button>
+              </>
             )}
-          </div>
+          </Dropdown>
         )}
 
-        {/* Add App Button (Primary Hero Action) */}
-        <button
-          type="button"
-          onClick={onOpenAddApp}
-          style={{
-            height: '36px',
-            padding: '0 16px',
-            borderRadius: '9px',
-            background: 'var(--accent)',
-            border: 0,
-            color: 'var(--on-accent)',
-            fontSize: '13.5px',
-            fontWeight: 600,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            cursor: 'pointer',
-            boxShadow: '0 2px 10px rgba(140, 158, 255, 0.3)',
-            transition: 'transform 0.1s, box-shadow 0.15s',
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.transform = 'translateY(-1px)';
-            e.currentTarget.style.boxShadow = '0 4px 14px rgba(140, 158, 255, 0.45)';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.transform = 'translateY(0)';
-            e.currentTarget.style.boxShadow = '0 2px 10px rgba(140, 158, 255, 0.3)';
-          }}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 5v14M5 12h14"></path>
-          </svg>
-          Add app
-        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/json,.json"
+          onChange={handleImport}
+          className="sr-only"
+          aria-label="Restore backup file"
+        />
+
+        {user && onLogout && (
+          <button
+            type="button"
+            className="btn-icon"
+            onClick={onLogout}
+            title={`Sign out (${user.username})`}
+            aria-label="Sign out"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
+          </button>
+        )}
+
+        {!readOnly && (
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={onOpenAddApp}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span>Add App</span>
+          </button>
+        )}
       </div>
 
       <ConfirmDialog
@@ -493,6 +399,6 @@ export const TopBar: React.FC<TopBarProps> = ({
         onConfirm={confirmRestore}
         onCancel={resetFileInput}
       />
-    </div>
+    </header>
   );
 };

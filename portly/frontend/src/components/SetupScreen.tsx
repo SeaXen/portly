@@ -48,71 +48,27 @@ export function SetupScreen({ onSetupSuccess }: SetupScreenProps) {
   const isPasswordLongEnough = password.length >= 10;
 
   return (
-    <div
-      style={{
-        minHeight: '100dvh',
-        background: 'var(--bg)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 24,
-        fontFamily: 'Inter, system-ui, sans-serif',
-      }}
-    >
-      <div
-        style={{
-          width: '100%',
-          maxWidth: 440,
-          background: 'var(--surface-1)',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          borderRadius: 16,
-          padding: 36,
-          boxShadow: '0 24px 48px rgba(0, 0, 0, 0.6)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 24,
-        }}
-      >
-        <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-          <div
-            style={{
-              width: 52,
-              height: 52,
-              borderRadius: 14,
-              background: 'var(--accent-surface)',
-              color: 'var(--accent)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 8px 16px rgba(140, 158, 255, 0.15)',
-            }}
-          >
-            <BrandMark size={30} />
+    <div className="auth-screen">
+      <div className="auth-card">
+        <div className="auth-brand">
+          <span className="sidebar-brand-mark">
+            <BrandMark size={18} />
+          </span>
+          <div>
+            <h1 className="auth-title">Welcome to Portly</h1>
+            <p className="auth-subtitle">Create your primary administrator account</p>
           </div>
-          <h1 style={{ margin: '8px 0 0', fontSize: 22, fontWeight: 700, color: 'var(--text)' }}>Welcome to Portly</h1>
-          <p style={{ margin: 0, fontSize: 14, color: 'var(--muted)' }}>Create your primary administrator account</p>
         </div>
 
         {error && (
-          <div
-            role="alert"
-            style={{
-              background: 'rgba(255, 138, 138, 0.1)',
-              border: '1px solid var(--danger)',
-              color: 'var(--danger)',
-              padding: '10px 14px',
-              borderRadius: 8,
-              fontSize: 13,
-              lineHeight: 1.4,
-            }}
-          >
+          <div role="alert" className="auth-error">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <label htmlFor="setup-username" style={{ fontSize: 13, color: 'var(--muted)', fontWeight: 500 }}>
+        <form onSubmit={handleSubmit} className="auth-form">
+          <div className="field-group">
+            <label htmlFor="setup-username" className="field-label">
               Admin Username
             </label>
             <input
@@ -120,29 +76,22 @@ export function SetupScreen({ onSetupSuccess }: SetupScreenProps) {
               name="username"
               type="text"
               autoComplete="username"
+              className="input"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="admin"
               disabled={loading}
-              style={{
-                height: 42,
-                borderRadius: 8,
-                border: '1px solid var(--border-strong)',
-                background: 'var(--surface-input)',
-                color: 'var(--text)',
-                padding: '0 14px',
-                fontSize: 14,
-                outline: 'none',
-              }}
             />
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <label htmlFor="setup-password" style={{ fontSize: 13, color: 'var(--muted)', fontWeight: 500 }}>
+          <div className="field-group">
+            <div className="auth-footer">
+              <label htmlFor="setup-password" className="field-label">
                 Password (min 10 characters)
               </label>
-              <span style={{ fontSize: 12, color: isPasswordLongEnough ? 'var(--success)' : 'var(--muted)' }}>
+              <span
+                className={`badge mono-num ${isPasswordLongEnough ? 'badge-success' : 'badge-neutral'}`}
+              >
                 {password.length}/10
               </span>
             </div>
@@ -151,25 +100,19 @@ export function SetupScreen({ onSetupSuccess }: SetupScreenProps) {
               name="password"
               type="password"
               autoComplete="new-password"
+              className="input"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••••••"
               disabled={loading}
-              style={{
-                height: 42,
-                borderRadius: 8,
-                border: `1px solid ${password.length > 0 && !isPasswordLongEnough ? 'var(--danger)' : 'var(--border-strong)'}`,
-                background: 'var(--surface-input)',
-                color: 'var(--text)',
-                padding: '0 14px',
-                fontSize: 14,
-                outline: 'none',
-              }}
             />
+            {password.length > 0 && !isPasswordLongEnough && (
+              <span className="field-error">At least 10 characters required.</span>
+            )}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <label htmlFor="setup-confirm-password" style={{ fontSize: 13, color: 'var(--muted)', fontWeight: 500 }}>
+          <div className="field-group">
+            <label htmlFor="setup-confirm-password" className="field-label">
               Confirm Password
             </label>
             <input
@@ -177,69 +120,38 @@ export function SetupScreen({ onSetupSuccess }: SetupScreenProps) {
               name="confirm_password"
               type="password"
               autoComplete="new-password"
+              className="input"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="••••••••••••"
               disabled={loading}
-              style={{
-                height: 42,
-                borderRadius: 8,
-                border: '1px solid var(--border-strong)',
-                background: 'var(--surface-input)',
-                color: 'var(--text)',
-                padding: '0 14px',
-                fontSize: 14,
-                outline: 'none',
-              }}
             />
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-              <label htmlFor="setup-token" style={{ fontSize: 13, color: 'var(--muted)', fontWeight: 500 }}>
+          <div className="field-group">
+            <div className="auth-footer">
+              <label htmlFor="setup-token" className="field-label">
                 Setup Token
               </label>
-              <span style={{ fontSize: 11, color: 'var(--muted)' }}>Printed to console on server startup</span>
+              <span className="field-hint">Printed to console on server startup</span>
             </div>
             <input
               id="setup-token"
               name="setup_token"
               autoComplete="off"
               type="text"
+              className="input mono"
               value={setupToken}
               onChange={(e) => setSetupToken(e.target.value)}
               placeholder="Paste token if prompted by server"
               disabled={loading}
-              style={{
-                height: 42,
-                borderRadius: 8,
-                border: '1px solid var(--border-strong)',
-                background: 'var(--surface-input)',
-                color: 'var(--text)',
-                padding: '0 14px',
-                fontSize: 14,
-                outline: 'none',
-                fontFamily: 'monospace',
-              }}
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            style={{
-              height: 44,
-              borderRadius: 8,
-              border: 0,
-              background: 'var(--success)',
-              color: 'var(--on-accent)',
-              fontWeight: 600,
-              fontSize: 15,
-              cursor: loading ? 'not-allowed' : 'pointer',
-              marginTop: 8,
-              opacity: loading ? 0.7 : 1,
-              transition: 'opacity 0.15s ease',
-            }}
+            className={`btn-primary${loading ? ' is-loading' : ''}`}
           >
             {loading ? 'Setting up…' : 'Create Admin Account'}
           </button>

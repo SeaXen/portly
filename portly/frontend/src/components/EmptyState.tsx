@@ -1,14 +1,78 @@
 import React from 'react';
+import { Icon } from './Icon';
+
+export type EmptyStateVariant = 'loading' | 'filtered' | 'empty';
 
 interface EmptyStateProps {
+  variant?: EmptyStateVariant;
+  title?: string;
   message?: string;
+  onResetFilters?: () => void;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
-  message = 'No listening ports or applications found matching current filters.',
-}) => (
-  <div className="portly-empty-state">
-    <div className="portly-empty-state-title">Nothing to show</div>
-    <div className="portly-empty-state-hint">{message}</div>
-  </div>
-);
+  variant = 'empty',
+  title,
+  message,
+  onResetFilters,
+  actionLabel,
+  onAction,
+}) => {
+  if (variant === 'loading') {
+    return (
+      <div className="empty-state" role="status" aria-busy="true">
+        <div className="empty-state-icon">
+          <Icon name="refresh" size={18} className="spin" />
+        </div>
+        <div className="empty-state-title">{title ?? 'Discovering services…'}</div>
+        <p className="empty-state-desc">
+          {message ?? 'Scanning listening ports and Docker containers on this host.'}
+        </p>
+      </div>
+    );
+  }
+
+  if (variant === 'filtered') {
+    return (
+      <div className="empty-state">
+        <div className="empty-state-icon">
+          <Icon name="info" size={18} />
+        </div>
+        <div className="empty-state-title">{title ?? 'No matching services'}</div>
+        <p className="empty-state-desc">
+          {message ?? 'No listening ports or applications match the current search and filters.'}
+        </p>
+        <div className="empty-state-actions">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={onResetFilters}
+          >
+            Reset filters
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="empty-state">
+      <div className="empty-state-icon">
+        <Icon name="anchor" size={18} />
+      </div>
+      <div className="empty-state-title">{title ?? 'Nothing to show'}</div>
+      <p className="empty-state-desc">
+        {message ?? 'No listening ports or applications found matching current filters.'}
+      </p>
+      {actionLabel && onAction && (
+        <div className="empty-state-actions">
+          <button type="button" className="btn-secondary" onClick={onAction}>
+            {actionLabel}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
