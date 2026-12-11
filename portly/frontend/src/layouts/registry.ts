@@ -27,7 +27,7 @@ export const LAYOUTS: Record<LayoutId, LayoutMeta> = {
     id: 'c',
     label: 'Split',
     description: 'App list paired with a permanent detail pane (desktop)',
-    component: lazy(() => import('./PlaceholderLayout')),
+    component: lazy(() => import('./SplitLayout')),
   },
   d: {
     id: 'd',
@@ -39,7 +39,7 @@ export const LAYOUTS: Record<LayoutId, LayoutMeta> = {
     id: 'e',
     label: 'Terminal',
     description: 'Keyboard-first monospace power view',
-    component: lazy(() => import('./PlaceholderLayout')),
+    component: lazy(() => import('./TerminalLayout')),
   },
   f: {
     id: 'f',

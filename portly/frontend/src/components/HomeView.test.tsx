@@ -98,7 +98,7 @@ describe('HomeView layout switch (Task 4.1)', () => {
     const { container } = renderHome({ layout: 'a' });
     await waitFor(() => {
       expect(container.querySelector('.home-view')?.getAttribute('data-layout')).toBe('a');
-      expect(screen.getByText('Grafana')).toBeTruthy();
+      expect(screen.getAllByText('Grafana').length).toBeGreaterThan(0);
     });
   });
 

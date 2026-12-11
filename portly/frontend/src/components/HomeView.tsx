@@ -105,9 +105,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const telemetry: LayoutTelemetry = useMemo(
     () => ({
-      cpu: telemetryCtx?.stats?.cpu.percent,
-      ram: telemetryCtx?.stats?.memory.percent,
-      disk: telemetryCtx?.stats?.disk.percent,
+      cpu: telemetryCtx?.stats?.cpu?.percent,
+      ram: telemetryCtx?.stats?.memory?.percent,
+      disk: telemetryCtx?.stats?.disk?.percent,
       ports: apps.length,
       conflicts: conflicts.length,
     }),
