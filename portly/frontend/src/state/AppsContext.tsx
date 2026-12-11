@@ -127,15 +127,24 @@ export const AppsProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const reorderApps = useCallback(async (appIds: string[]) => {
-    const prevApps = appsRef.current;
     const orderMap = new Map(appIds.map((id, idx) => [id, idx]));
+    const prevOrderById = new Map<string, number>();
+    for (const a of appsRef.current) {
+      if (orderMap.has(a.id)) {
+        prevOrderById.set(a.id, a.sort_order);
+      }
+    }
     setApps((prev) =>
       prev.map((a) => (orderMap.has(a.id) ? { ...a, sort_order: orderMap.get(a.id)! } : a)),
     );
     try {
       await api.reorderApps(appIds);
     } catch (err) {
-      setApps(prevApps);
+      setApps((curr) =>
+        curr.map((a) =>
+          prevOrderById.has(a.id) ? { ...a, sort_order: prevOrderById.get(a.id)! } : a,
+        ),
+      );
       throw err;
     }
   }, []);

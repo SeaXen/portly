@@ -250,6 +250,73 @@ describe('TelemetryContext and AppsContext decoupling', () => {
     expect(screen.getByTestId('apps-state').textContent).toBe('apps:2');
     expect(appsRenderCount.current).toBe(settledAppsRenders + 1);
   });
+
+  it('reorderApps rollback restores only sort_order and preserves concurrent app updates', async () => {
+    let rejectReorder!: (err: Error) => void;
+    vi.spyOn(api, 'reorderApps').mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectReorder = reject;
+        }),
+    );
+
+    vi.spyOn(api, 'getApps').mockResolvedValue({
+      apps: [
+        makeApp({ id: 'a1', name: 'App One', sort_order: 0 }),
+        makeApp({ id: 'a2', name: 'App Two', port: 3001, sort_order: 1 }),
+      ],
+      total: 2,
+      conflicts: [],
+      docker_status: { available: true, message: '' },
+      last_scan: 1000,
+    });
+
+    let ctx!: ReturnType<typeof useApps>;
+    const Harness: React.FC = () => {
+      ctx = useApps();
+      return <div data-testid="apps-loaded">{ctx.initialLoading ? 'loading' : 'ready'}</div>;
+    };
+
+    render(
+      <TelemetryProvider>
+        <AppsProvider>
+          <Harness />
+        </AppsProvider>
+      </TelemetryProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('apps-loaded').textContent).toBe('ready'));
+
+    let reorderPromise!: Promise<void>;
+    act(() => {
+      reorderPromise = ctx.reorderApps(['a2', 'a1']).catch(() => {});
+    });
+
+    // Optimistic order applied
+    expect(ctx.apps.find((a) => a.id === 'a2')?.sort_order).toBe(0);
+    expect(ctx.apps.find((a) => a.id === 'a1')?.sort_order).toBe(1);
+
+    // Concurrent SSE/mutation update changes a1's name and adds a3 while reorder is in-flight
+    act(() => {
+      ctx.setAppsState((prev) => [
+        ...prev.map((a) => (a.id === 'a1' ? { ...a, name: 'App One Renamed' } : a)),
+        makeApp({ id: 'a3', name: 'App Three', port: 3002, sort_order: 2 }),
+      ]);
+    });
+
+    await act(async () => {
+      rejectReorder(new Error('Reorder failed'));
+      await reorderPromise;
+    });
+
+    // Rollback restored original sort_order without clobbering concurrent rename or added app
+    expect(ctx.apps.find((a) => a.id === 'a1')).toMatchObject({
+      name: 'App One Renamed',
+      sort_order: 0,
+    });
+    expect(ctx.apps.find((a) => a.id === 'a2')?.sort_order).toBe(1);
+    expect(ctx.apps.find((a) => a.id === 'a3')?.name).toBe('App Three');
+  });
 });
 
 describe('usePortlyFilters', () => {
@@ -316,14 +383,39 @@ describe('usePortlyFilters', () => {
       expect(updateSpy).toHaveBeenCalledWith({ sort_by: 'name' });
     });
   });
+
+  it('supports positional (apps, activeNav) call signature and swallows failed updateSettings cleanly', async () => {
+    vi.spyOn(api, 'updateSettings').mockRejectedValue(new Error('Network down'));
+    const sampleApps: AppItem[] = [
+      makeApp({ id: 'd1', source: 'docker', port: 8080 }),
+      makeApp({ id: 'h1', source: 'host', port: 9000 }),
+    ];
+
+    let latest!: ReturnType<typeof usePortlyFilters>;
+    const Harness: React.FC = () => {
+      latest = usePortlyFilters(sampleApps, 'docker');
+      return <div />;
+    };
+
+    render(<Harness />);
+    expect(latest.filteredApps.map((a) => a.id)).toEqual(['d1']);
+
+    // Should not trigger an unhandled rejection when updateSettings rejects
+    act(() => {
+      latest.setSortBy('name');
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(latest.sortBy).toBe('name');
+  });
 });
 
 describe('useSafeMode and useKeyboardShortcuts', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it('queues pendingAction when Safe Mode is locked and executes it on unlockAndRun', async () => {
+  it('queues pendingAction via requestAction when Safe Mode is locked and executes it on unlockAndRun', async () => {
     vi.spyOn(api, 'updateSettings').mockResolvedValue({});
     const actionFn = vi.fn();
 
@@ -335,7 +427,7 @@ describe('useSafeMode and useKeyboardShortcuts', () => {
 
     render(<Harness />);
     act(() => {
-      safeState.promptAction('Restart Grafana', actionFn);
+      safeState.requestAction('Restart Grafana', actionFn);
     });
 
     expect(actionFn).not.toHaveBeenCalled();
@@ -351,13 +443,68 @@ describe('useSafeMode and useKeyboardShortcuts', () => {
     expect(actionFn).toHaveBeenCalledTimes(1);
   });
 
-  it('dispatches global shortcuts Ctrl+K, /, ?, Shift+K, Esc, and g+g chord', () => {
+  it('counts down auto-relock once without double-toasts or tight retry loops on failure', async () => {
+    vi.useFakeTimers();
+    const updateSpy = vi.spyOn(api, 'updateSettings').mockResolvedValue({});
+    const notify = {
+      success: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+      info: vi.fn(),
+    };
+
+    let safeState!: ReturnType<typeof useSafeMode>;
+    const Harness: React.FC = () => {
+      safeState = useSafeMode({ initialSafeMode: true, onNotify: notify });
+      return <div />;
+    };
+
+    render(<Harness />);
+
+    await act(async () => {
+      await safeState.toggleSafeMode(false, 3);
+    });
+    expect(safeState.safeMode).toBe(false);
+    expect(safeState.unlockCountdown).toBe(3);
+
+    // Tick 1s -> 2s -> 1s -> 0 (auto-relock)
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+      await Promise.resolve();
+    });
+
+    expect(safeState.safeMode).toBe(true);
+    expect(safeState.unlockCountdown).toBeNull();
+    // Single auto-relock info toast, NO duplicate success toast
+    expect(notify.info).toHaveBeenCalledTimes(1);
+    expect(notify.success).not.toHaveBeenCalled();
+
+    // If auto-relock updateSettings fails, it must not retry in an infinite loop
+    updateSpy.mockClear();
+    notify.error.mockClear();
+    await act(async () => {
+      await safeState.toggleSafeMode(false, 2);
+    });
+    updateSpy.mockRejectedValueOnce(new Error('Server unavailable'));
+
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+      await Promise.resolve();
+    });
+
+    // Only 1 unlock call + 1 failed relock call (no retry loop)
+    expect(updateSpy).toHaveBeenCalledTimes(2);
+    expect(notify.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches global shortcuts and ignores Ctrl/Cmd/Alt combos and Esc-cancelled chords', () => {
     const onToggleCommandPalette = vi.fn();
     const onToggleShortcutsModal = vi.fn();
     const onToggleKioskMode = vi.fn();
     const onEscape = vi.fn();
     const onFocusSearch = vi.fn();
     const onChangeViewType = vi.fn();
+    const onNavigate = vi.fn();
 
     const Harness: React.FC = () => {
       useKeyboardShortcuts({
@@ -367,6 +514,7 @@ describe('useSafeMode and useKeyboardShortcuts', () => {
         onEscape,
         onFocusSearch,
         onChangeViewType,
+        onNavigate,
       });
       return <div />;
     };
@@ -388,7 +536,22 @@ describe('useSafeMode and useKeyboardShortcuts', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onEscape).toHaveBeenCalledTimes(1);
 
+    // Modifier combos after `g` must NOT trigger chords
     fireEvent.keyDown(window, { key: 'g' });
+    fireEvent.keyDown(window, { key: 'c', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 't', metaKey: true });
+    fireEvent.keyDown(window, { key: '/', altKey: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(onChangeViewType).not.toHaveBeenCalled();
+    expect(onFocusSearch).toHaveBeenCalledTimes(1);
+
+    // Escape resets pending `g` chord
+    fireEvent.keyDown(window, { key: 'g' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: 'g' });
+    expect(onChangeViewType).not.toHaveBeenCalled();
+
+    // Clean `g` + `g` triggers grid view
     fireEvent.keyDown(window, { key: 'g' });
     expect(onChangeViewType).toHaveBeenCalledWith('grid');
   });

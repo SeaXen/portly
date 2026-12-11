@@ -26,7 +26,68 @@ export interface UsePortlyFiltersOptions {
   persist?: boolean;
 }
 
-export function usePortlyFilters(options: UsePortlyFiltersOptions = {}) {
+export function usePortlyFilters(options?: UsePortlyFiltersOptions): {
+  categoryFilter: string;
+  setCategoryFilter: (val: string) => void;
+  sourceFilter: string;
+  setSourceFilter: (val: string) => void;
+  statusFilter: string;
+  setStatusFilter: React.Dispatch<React.SetStateAction<string>>;
+  tagFilter: string;
+  setTagFilter: React.Dispatch<React.SetStateAction<string>>;
+  search: string;
+  setSearch: React.Dispatch<React.SetStateAction<string>>;
+  sortBy: string;
+  setSortBy: (sb: string) => void;
+  sortDir: 'asc' | 'desc';
+  setSortDir: (dir: 'asc' | 'desc') => void;
+  setSort: (by: string, dir: 'asc' | 'desc') => void;
+  groupBy: string;
+  setGroupBy: (gb: string) => void;
+  showHidden: boolean;
+  setShowHidden: React.Dispatch<React.SetStateAction<boolean>>;
+  activeViewId: string;
+  setActiveViewId: React.Dispatch<React.SetStateAction<string>>;
+  selectView: (viewId: string) => void;
+  defaultNav: string;
+  setDefaultNav: (nav: string) => void;
+  viewType: ViewType;
+  setViewType: (vt: ViewType) => void;
+  visibleFields: Record<string, boolean>;
+  setVisibleFields: (
+    updater: Record<string, boolean> | ((prev: Record<string, boolean>) => Record<string, boolean>),
+  ) => void;
+  toggleField: (field: string) => void;
+  hasActiveFilters: boolean;
+  resetFilters: () => void;
+  applySettings: (settings: Record<string, string>) => void;
+  visibleApps: AppItem[];
+  hiddenCount: number;
+  allTags: string[];
+  viewCounts: { dev: number; exposed: number; docker: number };
+  filteredApps: AppItem[];
+};
+export function usePortlyFilters(
+  apps: AppItem[],
+  activeNav?: string,
+  options?: Omit<UsePortlyFiltersOptions, 'apps' | 'activeNav'>,
+): ReturnType<typeof usePortlyFiltersImpl>;
+export function usePortlyFilters(
+  appsOrOptions: AppItem[] | UsePortlyFiltersOptions = {},
+  activeNavArg?: string,
+  extraOptions?: Omit<UsePortlyFiltersOptions, 'apps' | 'activeNav'>,
+) {
+  const normalized: UsePortlyFiltersOptions = Array.isArray(appsOrOptions)
+    ? {
+        ...extraOptions,
+        apps: appsOrOptions,
+        activeNav: activeNavArg ?? 'home',
+      }
+    : appsOrOptions;
+  return usePortlyFiltersImpl(normalized);
+}
+
+function usePortlyFiltersImpl(options: UsePortlyFiltersOptions = {}) {
   const {
     apps = [],
     categories = [],
@@ -66,8 +127,8 @@ export function usePortlyFilters(options: UsePortlyFiltersOptions = {}) {
     (patch: Record<string, string>) => {
       if (!persist) return;
       settingsQueueRef.current = settingsQueueRef.current
-        .catch(() => {})
-        .then(() => api.updateSettings(patch));
+        .then(() => api.updateSettings(patch))
+        .catch(() => {});
     },
     [persist],
   );

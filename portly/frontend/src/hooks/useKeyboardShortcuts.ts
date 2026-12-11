@@ -41,32 +41,42 @@ export function useKeyboardShortcuts(options: UseKeyboardShortcutsOptions): void
       );
 
       if (e.key === 'Escape') {
+        gPressedAt = 0;
         opts.onEscape?.();
         return;
       }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        gPressedAt = 0;
         opts.onToggleCommandPalette?.();
         return;
       }
 
       if (isInput) return;
 
-      if (e.shiftKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'k') {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        gPressedAt = 0;
+        return;
+      }
+
+      if (e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        gPressedAt = 0;
         opts.onToggleKioskMode?.();
         return;
       }
 
       if (e.key === '?') {
         e.preventDefault();
+        gPressedAt = 0;
         opts.onToggleShortcutsModal?.();
         return;
       }
 
       if (e.key === '/') {
         e.preventDefault();
+        gPressedAt = 0;
         if (opts.onFocusSearch) {
           opts.onFocusSearch();
         } else {

@@ -35,55 +35,76 @@ export function useSafeMode(options: UseSafeModeOptions = {}) {
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
 
-  const toggleSafeMode = useCallback(async (newVal: boolean, autoRelockSec?: number): Promise<boolean> => {
-    const prev = safeModeRef.current;
-    const prevCountdown = countdownRef.current;
+  const toggleSafeMode = useCallback(
+    async (
+      newVal: boolean,
+      autoRelockSec?: number,
+      opts?: { silent?: boolean },
+    ): Promise<boolean> => {
+      const prev = safeModeRef.current;
+      const prevCountdown = countdownRef.current;
 
-    setSafeMode(newVal);
-    if (!newVal && autoRelockSec) {
-      setUnlockCountdown(autoRelockSec);
-    } else {
-      setUnlockCountdown(null);
-    }
-
-    try {
-      await api.updateSettings({
-        safe_mode: String(newVal),
-        auto_relock_seconds: String(autoRelockSec ?? 0),
-      });
-      if (!newVal) {
-        notifyRef.current?.warning?.(
-          autoRelockSec
-            ? `Safe mode disabled for ${Math.floor(autoRelockSec / 60)} minutes.`
-            : 'Safe mode disabled indefinitely. Live actions unlocked.',
-        );
+      setSafeMode(newVal);
+      if (!newVal && autoRelockSec) {
+        setUnlockCountdown(autoRelockSec);
       } else {
-        notifyRef.current?.success?.('Safe mode enabled. Real mutations are locked.');
+        setUnlockCountdown(null);
       }
-      return true;
-    } catch (err: any) {
-      setSafeMode(prev);
-      setUnlockCountdown(prevCountdown);
-      notifyRef.current?.error?.(`Failed to update safe mode: ${err?.message || 'Network error'}`);
-      return false;
-    }
-  }, []);
 
-  const toggleRef = useRef(toggleSafeMode);
-  toggleRef.current = toggleSafeMode;
+      try {
+        await api.updateSettings({
+          safe_mode: String(newVal),
+          auto_relock_seconds: String(autoRelockSec ?? 0),
+        });
+        if (!opts?.silent) {
+          if (!newVal) {
+            notifyRef.current?.warning?.(
+              autoRelockSec
+                ? `Safe mode disabled for ${Math.floor(autoRelockSec / 60)} minutes.`
+                : 'Safe mode disabled indefinitely. Live actions unlocked.',
+            );
+          } else {
+            notifyRef.current?.success?.('Safe mode enabled. Real mutations are locked.');
+          }
+        }
+        return true;
+      } catch (err: any) {
+        setSafeMode(prev);
+        setUnlockCountdown(prevCountdown);
+        notifyRef.current?.error?.(`Failed to update safe mode: ${err?.message || 'Network error'}`);
+        return false;
+      }
+    },
+    [],
+  );
+
+  const autoRelock = useCallback(async () => {
+    const ok = await toggleSafeMode(true, undefined, { silent: true });
+    if (ok) {
+      notifyRef.current?.info?.('Safe mode automatically re-locked.');
+    }
+  }, [toggleSafeMode]);
+
+  const autoRelockRef = useRef(autoRelock);
+  autoRelockRef.current = autoRelock;
+
+  const isCountingDown = !safeMode && unlockCountdown !== null && unlockCountdown > 0;
 
   useEffect(() => {
-    if (safeMode || unlockCountdown === null) return;
-    if (unlockCountdown <= 0) {
-      void toggleRef.current(true);
-      notifyRef.current?.info?.('Safe mode automatically re-locked.');
-      return;
-    }
+    if (!isCountingDown) return;
     const timer = setInterval(() => {
-      setUnlockCountdown((prev) => (prev !== null && prev > 0 ? prev - 1 : 0));
+      setUnlockCountdown((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          clearInterval(timer);
+          void autoRelockRef.current();
+          return null;
+        }
+        return prev - 1;
+      });
     }, 1000);
     return () => clearInterval(timer);
-  }, [safeMode, unlockCountdown]);
+  }, [safeMode, isCountingDown]);
 
   const syncFromStream = useCallback(
     (streamSafeMode?: boolean | null, remainingSec?: number | null) => {
@@ -99,7 +120,7 @@ export function useSafeMode(options: UseSafeModeOptions = {}) {
     [],
   );
 
-  const promptAction = useCallback(
+  const requestAction = useCallback(
     (label: string, run: () => void | Promise<void>): boolean => {
       if (readOnly) {
         notifyRef.current?.warning?.('Viewer access is read-only.');
@@ -137,7 +158,8 @@ export function useSafeMode(options: UseSafeModeOptions = {}) {
     safeMode,
     setSafeMode,
     unlockCountdown,
-    promptAction,
+    requestAction,
+    promptAction: requestAction,
     toggleSafeMode,
     unlockAndRun,
     pendingAction,
