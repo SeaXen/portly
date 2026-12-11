@@ -881,3 +881,17 @@
   box-shadow: var(--shadow-md);
   font-size: var(--text-meta);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+    background-position: 0 0;
+  }
+
+  .dropdown-menu,
+  .toast,
+  .confirm-backdrop,
+  .confirm-dialog {
+    animation: none;
+  }
+}

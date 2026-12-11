@@ -570,3 +570,18 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-backdrop,
+  .drawer-panel,
+  .modal-backdrop,
+  .modal-content,
+  .command-palette-backdrop,
+  .command-palette {
+    animation: none;
+  }
+
+  .accent-swatch-btn.is-active {
+    transform: none;
+  }
+}

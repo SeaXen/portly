@@ -274,25 +274,11 @@ button:active:not(:disabled) {
     scroll-behavior: auto;
   }
 
-  .spin,
-  .topbar-live-dot,
-  .skeleton,
-  .status-dot.is-pulsing,
-  .drawer-backdrop,
-  .drawer-panel,
-  .modal-backdrop,
-  .modal-content,
-  .command-palette-backdrop,
-  .command-palette,
-  .confirm-backdrop,
-  .confirm-dialog,
-  .toast,
-  .dropdown-menu {
+  .spin {
     animation: none;
   }
 
-  button:active:not(:disabled),
-  .accent-swatch-btn.is-active {
+  button:active:not(:disabled) {
     transform: none;
   }
 }
