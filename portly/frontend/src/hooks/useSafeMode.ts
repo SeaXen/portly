@@ -39,7 +39,7 @@ export function useSafeMode(options: UseSafeModeOptions = {}) {
     async (
       newVal: boolean,
       autoRelockSec?: number,
-      opts?: { silent?: boolean },
+      opts?: { silent?: boolean; keepCountdownNullOnError?: boolean },
     ): Promise<boolean> => {
       const prev = safeModeRef.current;
       const prevCountdown = countdownRef.current;
@@ -70,7 +70,7 @@ export function useSafeMode(options: UseSafeModeOptions = {}) {
         return true;
       } catch (err: any) {
         setSafeMode(prev);
-        setUnlockCountdown(prevCountdown);
+        setUnlockCountdown(opts?.keepCountdownNullOnError ? null : prevCountdown);
         notifyRef.current?.error?.(`Failed to update safe mode: ${err?.message || 'Network error'}`);
         return false;
       }
@@ -79,7 +79,10 @@ export function useSafeMode(options: UseSafeModeOptions = {}) {
   );
 
   const autoRelock = useCallback(async () => {
-    const ok = await toggleSafeMode(true, undefined, { silent: true });
+    const ok = await toggleSafeMode(true, undefined, {
+      silent: true,
+      keepCountdownNullOnError: true,
+    });
     if (ok) {
       notifyRef.current?.info?.('Safe mode automatically re-locked.');
     }
@@ -93,18 +96,16 @@ export function useSafeMode(options: UseSafeModeOptions = {}) {
   useEffect(() => {
     if (!isCountingDown) return;
     const timer = setInterval(() => {
-      setUnlockCountdown((prev) => {
-        if (prev === null) return null;
-        if (prev <= 1) {
-          clearInterval(timer);
-          void autoRelockRef.current();
-          return null;
-        }
-        return prev - 1;
-      });
+      setUnlockCountdown((prev) => (prev !== null && prev > 1 ? prev - 1 : 0));
     }, 1000);
     return () => clearInterval(timer);
   }, [safeMode, isCountingDown]);
+
+  useEffect(() => {
+    if (safeMode || unlockCountdown !== 0) return;
+    setUnlockCountdown(null);
+    void autoRelockRef.current();
+  }, [safeMode, unlockCountdown]);
 
   const syncFromStream = useCallback(
     (streamSafeMode?: boolean | null, remainingSec?: number | null) => {

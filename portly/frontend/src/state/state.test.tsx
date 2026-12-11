@@ -479,21 +479,35 @@ describe('useSafeMode and useKeyboardShortcuts', () => {
     expect(notify.info).toHaveBeenCalledTimes(1);
     expect(notify.success).not.toHaveBeenCalled();
 
-    // If auto-relock updateSettings fails, it must not retry in an infinite loop
+    // If auto-relock updateSettings fails, it must restore safeMode=false, keep unlockCountdown=null, and not retry in a loop
     updateSpy.mockClear();
     notify.error.mockClear();
     await act(async () => {
       await safeState.toggleSafeMode(false, 2);
     });
+    updateSpy.mockClear();
     updateSpy.mockRejectedValueOnce(new Error('Server unavailable'));
 
+    // Reach countdown 0 and flush microtasks for the failed auto-relock call
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(safeState.safeMode).toBe(false);
+    expect(safeState.unlockCountdown).toBeNull();
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(notify.error).toHaveBeenCalledTimes(1);
+
+    // Advance another 5000ms and assert auto-relock is NOT retried in a loop
     await act(async () => {
       vi.advanceTimersByTime(5000);
       await Promise.resolve();
     });
 
-    // Only 1 unlock call + 1 failed relock call (no retry loop)
-    expect(updateSpy).toHaveBeenCalledTimes(2);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
     expect(notify.error).toHaveBeenCalledTimes(1);
   });
 
