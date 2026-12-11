@@ -134,7 +134,7 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
                       }}
                     >
                       {collidingApps.map((app) => (
-                        <div key={app.id} className="reservation-row">
+                        <div key={app.id} className="conflict-app-card">
                           <div style={{ minWidth: 0 }}>
                             <div style={{ fontWeight: 600, color: 'var(--text)' }}>{app.name}</div>
                             <div className="drawer-subtitle">

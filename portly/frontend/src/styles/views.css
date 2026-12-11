@@ -202,6 +202,11 @@
   min-height: 28px;
 }
 
+.app-card.is-compact {
+  gap: 6px;
+  padding: 11px 12px;
+}
+
 .app-card.is-compact .app-card-footer {
   border-top: 0;
   padding-top: 0;
@@ -222,7 +227,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  opacity: 0;
+  opacity: 0.6;
   transition: opacity var(--duration-fast) var(--ease-studio);
 }
 
@@ -325,14 +330,14 @@
 }
 
 .services-table {
-  min-width: 1122px;
+  min-width: 1180px;
   width: 100%;
 }
 
 .services-table-head,
 .services-table-row {
   display: grid;
-  grid-template-columns: 28px 22px minmax(140px, 2fr) 68px 76px 104px 92px 80px 82px 66px 64px 210px;
+  grid-template-columns: 28px 22px minmax(140px, 2fr) 68px 76px 104px 92px 80px 82px 66px 64px minmax(264px, auto);
   align-items: center;
   gap: 6px;
   padding: 0 12px;
@@ -431,7 +436,9 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 3px;
+  gap: 4px;
+  overflow: visible;
+  flex-wrap: nowrap;
 }
 
 /* Services Grid View */
@@ -670,6 +677,17 @@
   border-radius: var(--radius-card);
   background: var(--surface-1);
   border: 1px solid var(--danger-border);
+}
+
+.conflict-app-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
 }
 
 .preflight-panel {

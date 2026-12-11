@@ -1,7 +1,7 @@
 """Categories and rules engine for Portly with ReDoS safeguards."""
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 _regex_cache: Dict[str, Optional[re.Pattern]] = {}
 
@@ -109,6 +109,36 @@ def match_rule(app: Dict[str, Any], rule: Dict[str, Any]) -> bool:
     return _match_text_op(op, rule_val_raw, rule_val, target_raw)
 
 
+_BUILTIN_CATEGORY_KEYWORDS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("databases", (
+        "postgres", "redis", "valkey", "mysql", "mariadb", "mongo", "sqlite",
+        "clickhouse", "qdrant", "meilisearch", "typesense", "minio", "influx",
+    )),
+    ("monitoring", (
+        "grafana", "prometheus", "uptime-kuma", "beszel", "netdata", "dozzle",
+        "loki", "jaeger", "sentry", "glances", "scrutiny",
+    )),
+    ("development", (
+        "forgejo", "gitea", "gitlab", "github", "jenkins", "woodpecker",
+        "opencode", "code-server", "vscode", "vite", "webpack", "next",
+        "jupyter", "storybook", "hermes", "swagger", "registry",
+    )),
+    ("infrastructure", (
+        "nginx", "traefik", "caddy", "haproxy", "cloudflared", "tailscaled",
+        "wireguard", "sshd", "smbd", "samba", "casaos", "portainer",
+        "dockhand", "dockpeek", "arcane", "diun", "docker-socket-proxy",
+        "dnsmasq", "pihole", "adguard", "coredns", "authentik", "authelia",
+        "keycloak", "miniserv",
+    )),
+    ("automation", (
+        "n8n", "homeassistant", "hass", "node-red", "qbittorrent",
+        "transmission", "deluge", "sonarr", "radarr", "prowlarr", "bazarr",
+        "jellyfin", "plex", "emby", "immich", "paperless", "filebrowser",
+        "searxng", "vaultwarden", "nextcloud", "syncthing",
+    )),
+)
+
+
 def categorize_app(app: Dict[str, Any], rules: List[Dict[str, Any]]) -> str:
     """Matches app against ordered rules and returns category_id or 'uncategorized'."""
     # Check docker label override first
@@ -118,6 +148,15 @@ def categorize_app(app: Dict[str, Any], rules: List[Dict[str, Any]]) -> str:
     for rule in sorted(rules, key=lambda r: r.get("priority", 10)):
         if match_rule(app, rule):
             return rule.get("category_id", "uncategorized")
+
+    haystack = " ".join(
+        str(app.get(k) or "")
+        for k in ("name", "process_name", "container_name", "image", "compose_project", "cmdline")
+    ).lower()
+    if haystack.strip():
+        for cat_id, keywords in _BUILTIN_CATEGORY_KEYWORDS:
+            if any(kw in haystack for kw in keywords):
+                return cat_id
 
     return "uncategorized"
 

@@ -159,7 +159,7 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
     showCpuRam ? '82px' : null,
     showCpuRam ? '66px' : null,
     showUptime ? '64px' : null,
-    '210px',
+    'minmax(264px, auto)',
   ]
     .filter(Boolean)
     .join(' ');

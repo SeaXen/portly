@@ -375,8 +375,11 @@ function usePortlyFiltersImpl(options: UsePortlyFiltersOptions = {}) {
     const catNameMap = new Map(categories.map((c) => [c.id, c.name]));
     const compare = (a: AppItem, b: AppItem) => {
       let diff = 0;
-      if (sortBy === 'port') diff = a.port - b.port;
-      else if (sortBy === 'name') diff = a.name.localeCompare(b.name);
+      if (sortBy === 'port') {
+        if (a.port <= 0 && b.port > 0) return sortDir === 'asc' ? 1 : -1;
+        if (b.port <= 0 && a.port > 0) return sortDir === 'asc' ? -1 : 1;
+        diff = a.port - b.port;
+      } else if (sortBy === 'name') diff = a.name.localeCompare(b.name);
       else if (sortBy === 'cpu') diff = (a.cpu_percent || 0) - (b.cpu_percent || 0);
       else if (sortBy === 'ram') diff = (a.ram_mb || 0) - (b.ram_mb || 0);
       else if (sortBy === 'uptime') diff = (a.uptime_sec || 0) - (b.uptime_sec || 0);
