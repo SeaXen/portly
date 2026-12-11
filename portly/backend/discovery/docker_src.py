@@ -396,12 +396,15 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
                     health_status = state_dict["Health"].get("Status", "unknown")
 
                 created_at = c.attrs.get("Created", "")
+                container_pid = state_dict.get("Pid") or 0
+                network_mode = (c.attrs.get("HostConfig") or {}).get("NetworkMode", "")
                 
                 # Stats calculation
                 stats = get_cached_container_stats(c_id)
 
                 # Process port mappings
                 container_entries: List[Dict[str, Any]] = []
+                seen_mappings = set()
                 for c_port_proto, host_mappings in ports_dict.items():
                     if not host_mappings:
                         continue
@@ -430,12 +433,19 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
                         elif bind in ("127.0.0.1", "::1", "localhost"):
                             bind = "127.0.0.1"
 
+                        mapping_key = (c_port, proto, host_port, bind)
+                        if mapping_key in seen_mappings:
+                            continue
+                        seen_mappings.add(mapping_key)
+
                         container_entries.append({
                             "id": f"docker:{name}:{c_port}/{proto}",
                             "source": "docker",
                             "name": label_name or name,
                             "container_name": name,
                             "container_id": c_id,
+                            "container_pid": container_pid,
+                            "network_mode": network_mode,
                             "image": image_tag,
                             "port": host_port,
                             "container_port": c_port,
@@ -487,6 +497,8 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
                         "name": label_name or name,
                         "container_name": name,
                         "container_id": c_id,
+                        "container_pid": container_pid,
+                        "network_mode": network_mode,
                         "image": image_tag,
                         "port": 0,
                         "container_port": 0,

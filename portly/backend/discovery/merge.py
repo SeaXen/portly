@@ -69,14 +69,65 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
     rules = store.get_rules()
 
     # 1. Filter host apps: suppress docker-proxy and container relay wrapper processes
-    # (e.g. wslrelay, com.docker.backend, vpnkit, rootlesskit) so we don't double-count docker listeners
-    # or generate false-positive conflicts against Docker relays on Windows/macOS.
+    # (e.g. wslrelay, com.docker.backend, vpnkit, rootlesskit) and reconcile host listeners
+    # owned by discovered Docker containers (bridge internal PIDs or network_mode: host).
+    docker_by_cid: Dict[str, List[Dict[str, Any]]] = {}
+    docker_by_pid: Dict[int, List[Dict[str, Any]]] = {}
+    for d in docker_apps:
+        cid = d.get("container_id") or ""
+        if cid:
+            docker_by_cid.setdefault(cid, []).append(d)
+        cpid = d.get("container_pid") or 0
+        if cpid > 0:
+            docker_by_pid.setdefault(cpid, []).append(d)
+
+    promoted_cids: Set[str] = set()
+    promoted_docker_entries: List[Dict[str, Any]] = []
     filtered_host: List[Dict[str, Any]] = []
     for h in host_apps:
         p_name = h.get("process_name", "").lower()
         if any(r in p_name for r in ("docker-proxy", "wslrelay", "com.docker.backend", "vpnkit", "rootlesskit")):
             continue
+
+        h_cid = h.get("container_id") or ""
+        h_pid = h.get("pid") or 0
+        matched_docker = (
+            docker_by_cid.get(h_cid)
+            or (docker_by_pid.get(h_pid) if h_pid > 0 else None)
+        )
+        if matched_docker:
+            placeholder = next((d for d in matched_docker if d.get("port", 0) == 0), None)
+            if placeholder is not None and h.get("port", 0) > 0:
+                c_name = placeholder.get("container_name") or placeholder.get("name") or "container"
+                h_port = h["port"]
+                h_proto = (h.get("proto") or "tcp").lower()
+                promoted = {
+                    **placeholder,
+                    "id": f"docker:{c_name}:{h_port}/{h_proto}",
+                    "port": h_port,
+                    "container_port": h_port,
+                    "proto": h_proto,
+                    "bind": h.get("bind") or "0.0.0.0",
+                    "pid": h_pid,
+                    "worker_pids": h.get("worker_pids", []),
+                    "status": h.get("status") or placeholder.get("status", "up"),
+                }
+                if not promoted.get("cpu_percent") and h.get("cpu_percent") is not None:
+                    promoted["cpu_percent"] = h["cpu_percent"]
+                if not promoted.get("ram_mb") and h.get("ram_mb") is not None:
+                    promoted["ram_mb"] = h["ram_mb"]
+                if placeholder.get("container_id"):
+                    promoted_cids.add(placeholder["container_id"])
+                promoted_docker_entries.append(promoted)
+            continue
+
         filtered_host.append(h)
+
+    if promoted_cids:
+        docker_apps = [
+            d for d in docker_apps
+            if not (d.get("port", 0) == 0 and d.get("container_id") in promoted_cids)
+        ] + promoted_docker_entries
 
     # 2. Add custom apps
     latest_health_map = (
@@ -210,7 +261,14 @@ def merge_discovered_apps(store: Store, public_host: str = "") -> Tuple[List[Dic
     for (port, proto), app_list in port_proto_to_apps.items():
         if len(app_list) > 1:
             unique_sources = set(a["id"] for a in app_list)
-            if len(unique_sources) > 1:
+            def _owner_key(a: Dict[str, Any]) -> Tuple[str, Any]:
+                if a.get("container_id"):
+                    return ("cid", a["container_id"])
+                if (a.get("pid") or 0) > 0:
+                    return ("pid", a["pid"])
+                return ("id", a["id"])
+            unique_owners = set(_owner_key(a) for a in app_list)
+            if len(unique_sources) > 1 and len(unique_owners) > 1:
                 binds = [a.get("bind", "0.0.0.0") for a in app_list]
                 has_wildcard = any(b in ("0.0.0.0", "::") for b in binds)
                 has_duplicate_bind = len(binds) != len(set(binds))

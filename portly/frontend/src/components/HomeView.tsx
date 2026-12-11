@@ -108,6 +108,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [localSource, setLocalSource] = useState('');
   const [localStatus, setLocalStatus] = useState('');
   const [localDensity, setLocalDensity] = useState<'comfy' | 'compact'>('comfy');
+  const [showZeroPort, setShowZeroPort] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [dropTargetCardId, setDropTargetCardId] = useState<string | null>(null);
@@ -171,9 +172,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setCollapsedSections((prev) => ({ ...prev, [sectionId]: !prev[sectionId] }));
   }, []);
 
+  const zeroPortCount = useMemo(
+    () => apps.filter((a) => (a.port ?? 0) <= 0 && !a.pinned).length,
+    [apps],
+  );
+
   // Apply uncontrolled local pill filters if the caller passed unfiltered apps without handlers
   const displayedApps = useMemo(() => {
     let list = apps;
+    if (!showZeroPort) {
+      list = list.filter((a) => (a.port ?? 0) > 0 || a.pinned);
+    }
     if (!isSourceControlled && localSource) {
       list = list.filter((a) => a.source.toLowerCase() === localSource);
     }
@@ -181,7 +190,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       list = list.filter((a) => a.status.toLowerCase() === localStatus);
     }
     return list;
-  }, [apps, isSourceControlled, isStatusControlled, localSource, localStatus]);
+  }, [apps, showZeroPort, isSourceControlled, isStatusControlled, localSource, localStatus]);
 
   const effectiveHasFilters = Boolean(
     hasActiveFilters || activeSource || activeStatus || categoryFilter,
@@ -553,6 +562,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             Custom
           </button>
+          {zeroPortCount > 0 && (
+            <button
+              type="button"
+              className={`filter-chip${showZeroPort ? ' is-active' : ''}`}
+              aria-pressed={showZeroPort}
+              onClick={() => setShowZeroPort((v) => !v)}
+              title="Toggle containers and services without a published port"
+            >
+              No-port ({zeroPortCount})
+            </button>
+          )}
         </div>
 
         <div className="home-filter-pills">

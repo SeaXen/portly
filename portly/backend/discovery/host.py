@@ -16,6 +16,52 @@ logger = logging.getLogger("portly.host")
 # Cache process objects and static metadata across scans to minimize /proc syscalls
 _proc_instances: Dict[int, Tuple[float, psutil.Process, str, str, str]] = {}
 
+_NOISE_PROCESSES = frozenset({
+    "node-mainthread",
+    "language_server",
+    "dhclient",
+    "nmbd",
+    "avahi-daemon",
+    "systemd-resolved",
+    "systemd-timesyncd",
+    "cupsd",
+    "rpcbind",
+    "dbus-daemon",
+})
+
+_CONTAINER_CGROUP_RE = re.compile(
+    r"(?:docker[-/]|/docker/|containerd[^:/]*[:/])([0-9a-f]{12,64})"
+)
+
+
+def _get_container_id_for_pid(pid: int) -> str:
+    """Return the 12-char container ID if pid runs inside a container cgroup, else ''."""
+    if not pid or pid <= 0:
+        return ""
+    try:
+        with open(f"/proc/{pid}/cgroup", "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+        match = _CONTAINER_CGROUP_RE.search(content)
+        if match:
+            return match.group(1)[:12]
+    except OSError:
+        pass
+    return ""
+
+
+def _bind_priority(bind: str) -> int:
+    """Rank bind addresses so wildcard/loopback/LAN wins over link-local/docker bridge."""
+    if bind == "0.0.0.0":
+        return 0
+    if bind == "127.0.0.1":
+        return 1
+    lower = bind.lower()
+    if lower.startswith("fe80:") or lower.startswith("169.254."):
+        return 4
+    if ":" in lower:
+        return 3
+    return 2
+
 
 def _get_process_info(pid: int) -> Dict[str, Any]:
     info = {
@@ -205,13 +251,6 @@ def discover_host_ports() -> List[Dict[str, Any]]:
                     "port": c.laddr.port,
                     "pid": c.pid or 0,
                 })
-            elif c.type == socket.SOCK_DGRAM:
-                raw_conns.append({
-                    "proto": "udp",
-                    "bind": c.laddr.ip,
-                    "port": c.laddr.port,
-                    "pid": c.pid or 0,
-                })
     except Exception as e:
         logger.warning(f"psutil connection enumeration failed ({e}); falling back to netstat/lsof")
         if platform.system() == "Windows":
@@ -254,9 +293,11 @@ def discover_host_ports() -> List[Dict[str, Any]]:
         if pid:
             grouped_sockets[key].append(pid)
 
-    results: List[Dict[str, Any]] = []
+    dedup_by_owner: Dict[Tuple[int, str, Tuple[str, Any]], Dict[str, Any]] = {}
 
     for (port, proto, bind_norm), pids in grouped_sockets.items():
+        if proto != "tcp":
+            continue
         # Choose lowest non-zero PID (master / parent process)
         valid_pids = sorted([p for p in pids if p > 0])
         primary_pid = valid_pids[0] if valid_pids else 0
@@ -271,6 +312,12 @@ def discover_host_ports() -> List[Dict[str, Any]]:
         }
 
         proc_name = pinfo["name"] or "process"
+        if proc_name.lower() in _NOISE_PROCESSES:
+            continue
+
+        owner_key: Tuple[str, Any] = ("pid", primary_pid) if primary_pid > 0 else ("name", proc_name)
+        dedup_key = (port, proto, owner_key)
+
         if bind_norm not in ("0.0.0.0", "127.0.0.1"):
             stable_id = f"host:{proc_name}:{bind_norm}:{port}/{proto}"
         else:
@@ -280,7 +327,7 @@ def discover_host_ports() -> List[Dict[str, Any]]:
         if pinfo.get("create_time"):
             uptime_sec = max(0, int(time.time() - pinfo["create_time"]))
 
-        results.append({
+        candidate = {
             "id": stable_id,
             "source": "host",
             "name": proc_name,
@@ -290,6 +337,7 @@ def discover_host_ports() -> List[Dict[str, Any]]:
             "bind": bind_norm,
             "pid": primary_pid,
             "worker_pids": valid_pids,
+            "container_id": _get_container_id_for_pid(primary_pid),
             "cmdline": pinfo.get("cmdline", ""),
             "cwd": pinfo.get("cwd", ""),
             "cpu_percent": pinfo.get("cpu_percent"),
@@ -298,7 +346,20 @@ def discover_host_ports() -> List[Dict[str, Any]]:
             "stats_age_sec": 0.0,
             "status": "up",
             "created_at": pinfo.get("create_time") or time.time(),
-        })
+        }
+
+        existing = dedup_by_owner.get(dedup_key)
+        if existing is None:
+            dedup_by_owner[dedup_key] = candidate
+        else:
+            merged_pids = sorted(set(existing["worker_pids"]) | set(valid_pids))
+            if _bind_priority(bind_norm) < _bind_priority(existing["bind"]):
+                candidate["worker_pids"] = merged_pids
+                dedup_by_owner[dedup_key] = candidate
+            else:
+                existing["worker_pids"] = merged_pids
+
+    results: List[Dict[str, Any]] = list(dedup_by_owner.values())
 
     # Disambiguate colliding stable IDs (e.g. same binary binding 0.0.0.0 and 127.0.0.1 on the same port).
     id_counts: Dict[str, int] = {}
