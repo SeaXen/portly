@@ -2613,10 +2613,21 @@ async def delete_view_endpoint(view_id: str, user: Dict[str, Any] = Depends(requ
 ALLOWED_SETTINGS_KEYS = {
     "refresh_interval", "auto_refresh", "safe_mode", "auto_relock_seconds",
     "public_host", "webhook_url", "webhook_type", "webhook_events", "webhook_enabled",
-    "theme", "default_view", "accent", "density", "notify_new_ports"
+    "theme", "layout", "default_view", "accent", "density", "notify_new_ports",
+    "show_system_ports", "system_ports_extra", "kiosk_auto_cycle",
 }
 
-BOOL_SETTINGS_KEYS = {"auto_refresh", "safe_mode", "webhook_enabled", "notify_new_ports"}
+BOOL_SETTINGS_KEYS = {
+    "auto_refresh", "safe_mode", "webhook_enabled", "notify_new_ports",
+    "show_system_ports", "kiosk_auto_cycle",
+}
+
+VALID_THEMES = {
+    "light", "dark", "oled", "midnight", "nord",
+    "dracula", "solarized", "rose", "forest", "sunset", "system",
+}
+
+VALID_LAYOUTS = {"a", "b", "c", "d", "e", "f"}
 
 
 def _normalize_bool(value: Any) -> str:
@@ -2666,9 +2677,33 @@ def _normalize_settings(raw: Dict[str, Any]) -> Dict[str, str]:
             out[k] = s
         elif k == "theme":
             s = str(v).lower()
-            if s not in ("dark", "light", "oled", "system"):
-                raise ValueError("theme must be dark, light, oled, or system.")
+            if s not in VALID_THEMES:
+                raise ValueError(f"theme must be one of: {', '.join(sorted(VALID_THEMES))}.")
             out[k] = s
+        elif k == "layout":
+            s = str(v).strip().lower()
+            if s not in VALID_LAYOUTS:
+                raise ValueError("layout must be one of: a, b, c, d, e, f.")
+            out[k] = s
+        elif k == "system_ports_extra":
+            raw_s = str(v or "").strip()
+            if not raw_s:
+                out[k] = ""
+            else:
+                parsed_ports = []
+                for tok in raw_s.split(","):
+                    part = tok.strip()
+                    if not part:
+                        continue
+                    try:
+                        pnum = int(part)
+                    except ValueError:
+                        raise ValueError("system_ports_extra must be comma-separated port numbers (1-65535).")
+                    if not (1 <= pnum <= 65535):
+                        raise ValueError("system_ports_extra ports must be between 1 and 65535.")
+                    if str(pnum) not in parsed_ports:
+                        parsed_ports.append(str(pnum))
+                out[k] = ",".join(parsed_ports)
         elif k == "accent":
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(v)):
                 raise ValueError("accent must be a #RRGGBB color.")
@@ -2685,6 +2720,9 @@ def _normalize_settings(raw: Dict[str, Any]) -> Dict[str, str]:
 @app.get("/api/settings")
 async def get_settings_endpoint(user: Dict[str, Any] = Depends(require_auth)):
     settings = await asyncio.to_thread(store.get_settings)
+    settings.setdefault("layout", "d")
+    settings.setdefault("show_system_ports", "false")
+    settings.setdefault("system_ports_extra", "")
     if user.get("role") != "admin" and settings.get("webhook_url"):
         url = settings["webhook_url"]
         parsed = urlparse(url)
