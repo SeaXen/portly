@@ -33,7 +33,7 @@ export const LAYOUTS: Record<LayoutId, LayoutMeta> = {
     id: 'd',
     label: 'Compact Dock',
     description: 'Dense icon grid with quick dock navigation',
-    component: lazy(() => import('./PlaceholderLayout')),
+    component: lazy(() => import('./DockLayout')),
   },
   e: {
     id: 'e',

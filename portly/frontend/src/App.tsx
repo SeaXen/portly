@@ -561,6 +561,11 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
               initialLoading={initialLoading}
               readOnly={readOnly}
               safeMode={safeModeHook.safeMode}
+              layout={layout}
+              showSystemPorts={showSystemPorts}
+              onToggleShowSystemPorts={() =>
+                void handleAppearanceChange({ show_system_ports: !showSystemPorts })
+              }
               density={density}
               onDensityChange={(d) => {
                 setDensity(d);
