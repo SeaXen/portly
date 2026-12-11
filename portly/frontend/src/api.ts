@@ -27,16 +27,23 @@ const API_BASE = '/api';
 
 // Discovered ports live on the Portly host, but the backend emits localhost when
 // no public_host is configured. Point those links at the dashboard host instead.
-export function resolveAppUrl<T extends { open_url?: string; url_override?: string }>(item: T): T {
+export function resolveAppUrl<T extends { open_url?: string; url_override?: string; is_web?: boolean | null }>(item: T): T {
+  if (item.is_web === false) {
+    return item.open_url ? { ...item, open_url: '' } : item;
+  }
   if (!item.open_url || item.url_override || typeof window === 'undefined') return item;
   try {
     const url = new URL(item.open_url);
-    if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    if (['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname)) {
       // No-op rewrite: keep the same object identity so SSE ticks don't
       // invalidate every row's memoization when nothing changed.
       if (url.hostname === window.location.hostname) return item;
       url.hostname = window.location.hostname;
-      return { ...item, open_url: url.toString() };
+      let next = url.toString();
+      if (!item.open_url.endsWith('/') && next.endsWith('/')) {
+        next = next.slice(0, -1);
+      }
+      return { ...item, open_url: next };
     }
   } catch {
     // Not an absolute URL - leave it untouched.

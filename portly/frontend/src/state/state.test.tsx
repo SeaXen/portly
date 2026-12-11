@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
-import { api } from '../api';
+import { api, resolveAppUrl } from '../api';
 import { TelemetryProvider, useTelemetry } from './TelemetryContext';
 import { AppsProvider, useApps } from './AppsContext';
 import { usePortlyFilters } from '../hooks/usePortlyFilters';
@@ -614,5 +614,38 @@ describe('useSafeMode and useKeyboardShortcuts', () => {
     // Clean `g` + `g` triggers grid view
     fireEvent.keyDown(window, { key: 'g' });
     expect(onChangeViewType).toHaveBeenCalledWith('grid');
+  });
+});
+
+describe('resolveAppUrl (Task 2.4)', () => {
+  const origLocation = window.location;
+  afterEach(() => {
+    Object.defineProperty(window, 'location', { configurable: true, value: origLocation });
+  });
+
+  const setHostname = (hostname: string) => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...origLocation, hostname },
+    });
+  };
+
+  it('rewrites local hosts to browser hostname, preserves url_override, and clears non-web open_url', () => {
+    setHostname('192.168.1.20');
+    expect(resolveAppUrl(makeApp({ open_url: 'http://localhost:8096', is_web: true })).open_url).toBe(
+      'http://192.168.1.20:8096',
+    );
+    expect(resolveAppUrl(makeApp({ open_url: 'https://0.0.0.0:8443', is_web: true })).open_url).toBe(
+      'https://192.168.1.20:8443',
+    );
+    expect(
+      resolveAppUrl(makeApp({ open_url: 'http://localhost:8096', url_override: 'http://localhost:8096', is_web: true }))
+        .open_url,
+    ).toBe('http://localhost:8096');
+    expect(resolveAppUrl(makeApp({ open_url: 'http://localhost:5432', is_web: false })).open_url).toBe('');
+
+    setHostname('localhost');
+    const local = makeApp({ open_url: 'http://localhost:8096', is_web: true });
+    expect(resolveAppUrl(local).open_url).toBe('http://localhost:8096');
   });
 });

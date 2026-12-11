@@ -2,6 +2,10 @@ export interface AppItem {
   id: string;
   source: 'host' | 'docker' | 'custom';
   name: string;
+  display_name?: string;
+  group_id?: string;
+  is_web?: boolean | null;
+  is_system_port?: boolean;
   process_name?: string;
   port: number;
   proto: string;

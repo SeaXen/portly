@@ -21,3 +21,17 @@ def test_merge_adds_fields(tmp_path, monkeypatch):
         assert "display_name" in a and a["display_name"]
         assert "group_id" in a and a["group_id"]
         assert "is_system_port" in a
+
+
+def test_public_host_used_in_open_url(tmp_path, monkeypatch):
+    store = Store(db_path=str(tmp_path / "pub.db"))
+    monkeypatch.setattr(
+        merge,
+        "discover_host_ports",
+        lambda: [
+            {"id": "host:grafana:3000/tcp", "source": "host", "name": "grafana", "process_name": "grafana", "port": 3000, "proto": "tcp", "bind": "0.0.0.0", "pid": 201, "status": "up"},
+        ],
+    )
+    monkeypatch.setattr(merge, "discover_docker_containers", lambda: [])
+    apps, _ = merge.merge_discovered_apps(store, public_host="192.168.1.50")
+    assert apps[0]["open_url"] == "http://192.168.1.50:3000"
