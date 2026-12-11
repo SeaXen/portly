@@ -45,7 +45,7 @@ export const LAYOUTS: Record<LayoutId, LayoutMeta> = {
     id: 'f',
     label: 'Glass Bento',
     description: 'Clock, system meters, and frosted app tiles',
-    component: lazy(() => import('./PlaceholderLayout')),
+    component: lazy(() => import('./BentoLayout')),
   },
 };
 
