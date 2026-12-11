@@ -3,6 +3,7 @@ import type { AppMetric, AppMetricTuple, StatsData, StatsTickPayload } from '../
 
 export interface TelemetryContextValue {
   stats: StatsData | null;
+  cpuHistory: number[];
   lastScanTime: number;
   streamDown: boolean;
   appMetrics: Record<string, AppMetric>;
@@ -51,6 +52,7 @@ function normalizeAppMetrics(
 
 export const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [stats, setStats] = useState<StatsData | null>(null);
+  const [cpuHistory, setCpuHistory] = useState<number[]>([]);
   const [lastScanTime, setLastScanTime] = useState<number>(() => Date.now() / 1000);
   const [streamDown, setStreamDown] = useState(false);
   const [appMetrics, setAppMetrics] = useState<Record<string, AppMetric>>({});
@@ -60,6 +62,10 @@ export const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const applyStatsTick = useCallback((payload: StatsTickPayload) => {
     if (payload.stats !== undefined) {
       setStats(payload.stats);
+      const pct = payload.stats?.cpu?.percent;
+      if (typeof pct === 'number' && !Number.isNaN(pct)) {
+        setCpuHistory((prev) => [...prev.slice(-29), pct]);
+      }
     }
     if (typeof payload.last_scan === 'number') {
       setLastScanTime(payload.last_scan);
@@ -84,6 +90,7 @@ export const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const value = useMemo<TelemetryContextValue>(
     () => ({
       stats,
+      cpuHistory,
       lastScanTime,
       streamDown,
       appMetrics,
@@ -95,6 +102,7 @@ export const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }),
     [
       stats,
+      cpuHistory,
       lastScanTime,
       streamDown,
       appMetrics,

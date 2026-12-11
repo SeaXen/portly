@@ -51,6 +51,7 @@ const HomeSkeleton: React.FC = () => (
 export const HomeView: React.FC<HomeViewProps> = ({
   apps,
   allApps,
+  categories,
   conflicts = [],
   dockerAvailable = true,
   dockerMessage = '',
@@ -251,6 +252,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <Suspense fallback={<HomeSkeleton />}>
         <LayoutComponent
           groups={groups}
+          categories={categories}
           telemetry={telemetry}
           onOpen={handleOpen}
           onSelect={(g) => onOpenDetail(g.primary, 'overview')}

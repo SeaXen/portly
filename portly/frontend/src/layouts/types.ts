@@ -1,4 +1,4 @@
-import type { AppItem } from '../types';
+import type { AppItem, Category } from '../types';
 
 export type LayoutId = 'a' | 'b' | 'c' | 'd' | 'e' | 'f';
 
@@ -21,6 +21,7 @@ export interface LayoutTelemetry {
 
 export interface LayoutProps {
   groups: AppGroup[];
+  categories?: Category[];
   telemetry: LayoutTelemetry;
   onOpen: (group: AppGroup) => void;
   onSelect: (group: AppGroup) => void;

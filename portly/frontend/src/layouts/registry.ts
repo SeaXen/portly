@@ -21,7 +21,7 @@ export const LAYOUTS: Record<LayoutId, LayoutMeta> = {
     id: 'b',
     label: 'Dashboard',
     description: 'Live telemetry widgets above category tiles',
-    component: lazy(() => import('./PlaceholderLayout')),
+    component: lazy(() => import('./DashboardLayout')),
   },
   c: {
     id: 'c',

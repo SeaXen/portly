@@ -251,6 +251,27 @@ describe('TelemetryContext and AppsContext decoupling', () => {
     expect(appsRenderCount.current).toBe(settledAppsRenders + 1);
   });
 
+  it('caps TelemetryContext cpuHistory ring buffer at 30 samples', () => {
+    let latest!: ReturnType<typeof useTelemetry>;
+    const Harness: React.FC = () => {
+      latest = useTelemetry();
+      return <div data-testid="len">{latest.cpuHistory.length}</div>;
+    };
+    render(
+      <TelemetryProvider>
+        <Harness />
+      </TelemetryProvider>,
+    );
+    act(() => {
+      for (let i = 0; i < 40; i += 1) {
+        latest.applyStatsTick({ stats: makeStats(i) });
+      }
+    });
+    expect(latest.cpuHistory).toHaveLength(30);
+    expect(latest.cpuHistory[0]).toBe(10);
+    expect(latest.cpuHistory[29]).toBe(39);
+  });
+
   it('closes EventSource when hidden and reopens once with one refresh when visible', async () => {
     const setVis = (state: 'visible' | 'hidden') => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
