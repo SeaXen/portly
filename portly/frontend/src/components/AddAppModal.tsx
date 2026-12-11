@@ -13,6 +13,16 @@ interface AddAppModalProps {
   initialAdoptApp?: AppItem | null;
 }
 
+type AddModalTab = 'custom' | 'process' | 'docker' | 'external' | 'deploy' | 'preflight';
+
+const PRESET_TEMPLATES = [
+  { label: 'PostgreSQL', image: 'postgres:16-alpine', name: 'postgres', hostPort: 5432, containerPort: '5432/tcp', env: 'POSTGRES_PASSWORD=postgres' },
+  { label: 'Redis', image: 'redis:7-alpine', name: 'redis', hostPort: 6379, containerPort: '6379/tcp', env: '' },
+  { label: 'Nginx', image: 'nginx:alpine', name: 'nginx', hostPort: 8080, containerPort: '80/tcp', env: '' },
+  { label: 'Uptime Kuma', image: 'louislam/uptime-kuma:1', name: 'uptime-kuma', hostPort: 3001, containerPort: '3001/tcp', env: '' },
+  { label: 'Nextcloud', image: 'nextcloud:apache', name: 'nextcloud', hostPort: 8088, containerPort: '80/tcp', env: '' },
+];
+
 export const AddAppModal: React.FC<AddAppModalProps> = ({
   onClose,
   categories,
@@ -21,7 +31,7 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
   initialAdoptApp,
 }) => {
   const { success, error, warning } = useToast();
-  const [activeTab, setActiveTab] = useState<'custom' | 'docker' | 'process' | 'external' | 'deploy' | 'preflight'>('custom');
+  const [activeTab, setActiveTab] = useState<AddModalTab>('custom');
 
   // Custom Form fields
   const [name, setName] = useState('');
@@ -41,19 +51,35 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
   const [pin, setPin] = useState(true);
 
   useEffect(() => {
-    if (initialAdoptApp) {
-      setActiveTab('custom');
-      setName(initialAdoptApp.name || initialAdoptApp.process_name || 'Adopted App');
-      setPort(initialAdoptApp.port || 3000);
-      setHost(initialAdoptApp.bind === '0.0.0.0' ? 'localhost' : initialAdoptApp.bind);
-      setStartCmd(initialAdoptApp.cmdline || '');
-      setWorkdir(initialAdoptApp.cwd || '');
-      setTags('adopted, host');
-      setHealthPath('/');
-    }
+    if (!initialAdoptApp) return;
+    let cancelled = false;
+    setActiveTab('custom');
+    setName(initialAdoptApp.name || initialAdoptApp.process_name || 'Adopted App');
+    setPort(initialAdoptApp.port || 3000);
+    setHost(initialAdoptApp.bind === '0.0.0.0' ? 'localhost' : initialAdoptApp.bind);
+    setStartCmd(initialAdoptApp.cmdline || '');
+    setWorkdir(initialAdoptApp.cwd || '');
+    setTags('adopted, host');
+    setHealthPath('/');
+
+    // List summaries redact cmdline/cwd; fetch full admin detail.
+    api
+      .getAppDetail(initialAdoptApp.id)
+      .then((det) => {
+        if (cancelled || !det?.app) return;
+        if (det.app.cmdline) setStartCmd(det.app.cmdline);
+        if (det.app.cwd) setWorkdir(det.app.cwd);
+      })
+      .catch(() => {
+        // Keep initial fallback values if detail fetch fails
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [initialAdoptApp]);
 
-  // Preflight check tab state (D-10, F-5)
+  // Preflight check tab state
   const [preflightMode, setPreflightMode] = useState<'command' | 'compose' | 'ports'>('command');
   const [preflightInput, setPreflightInput] = useState('docker run -d -p 8080:80 -p 3306:3306 nginx');
   const [preflightResult, setPreflightResult] = useState<PreflightResponse | null>(null);
@@ -79,55 +105,54 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
   const [deploying, setDeploying] = useState(false);
   const [deployPortStatus, setDeployPortStatus] = useState<{ free: boolean; used_by: string } | null>(null);
 
-  const PRESET_TEMPLATES = [
-    { label: 'PostgreSQL', image: 'postgres:16-alpine', name: 'postgres', hostPort: 5432, containerPort: '5432/tcp', env: 'POSTGRES_PASSWORD=postgres' },
-    { label: 'Redis', image: 'redis:7-alpine', name: 'redis', hostPort: 6379, containerPort: '6379/tcp', env: '' },
-    { label: 'Nginx', image: 'nginx:alpine', name: 'nginx', hostPort: 8080, containerPort: '80/tcp', env: '' },
-    { label: 'Uptime Kuma', image: 'louislam/uptime-kuma:1', name: 'uptime-kuma', hostPort: 3001, containerPort: '3001/tcp', env: '' },
-    { label: 'Nextcloud', image: 'nextcloud:apache', name: 'nextcloud', hostPort: 8088, containerPort: '80/tcp', env: '' },
-  ];
-
-  // Live port check
+  // Live debounced port checks
   const [portStatus, setPortStatus] = useState<{ free: boolean; used_by: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const portReqRef = useRef(0);
   const deployPortReqRef = useRef(0);
 
   useEffect(() => {
-    if (activeTab === 'custom') {
-      checkPort(port);
-    } else if (activeTab === 'deploy') {
-      checkDeployPort(deployHostPort);
+    if (activeTab !== 'custom') return;
+    if (!port || port <= 0) {
+      setPortStatus(null);
+      return;
     }
-  }, [port, deployHostPort, activeTab]);
-
-  const checkPort = async (p: number) => {
     const req = ++portReqRef.current;
-    try {
-      const res = await api.checkPort(p);
-      if (req === portReqRef.current) setPortStatus(res);
-    } catch {
-      if (req === portReqRef.current) setPortStatus(null);
-    }
-  };
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.checkPort(port);
+        if (req === portReqRef.current) setPortStatus(res);
+      } catch {
+        if (req === portReqRef.current) setPortStatus(null);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [port, activeTab]);
 
-  const checkDeployPort = async (p: number) => {
+  useEffect(() => {
+    if (activeTab !== 'deploy') return;
+    if (!deployHostPort || deployHostPort <= 0) {
+      setDeployPortStatus(null);
+      return;
+    }
     const req = ++deployPortReqRef.current;
-    try {
-      const res = await api.checkPort(p);
-      if (req === deployPortReqRef.current) setDeployPortStatus(res);
-    } catch {
-      if (req === deployPortReqRef.current) setDeployPortStatus(null);
-    }
-  };
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.checkPort(deployHostPort);
+        if (req === deployPortReqRef.current) setDeployPortStatus(res);
+      } catch {
+        if (req === deployPortReqRef.current) setDeployPortStatus(null);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [deployHostPort, activeTab]);
 
-  const handleSelectPreset = (p: typeof PRESET_TEMPLATES[0]) => {
+  const handleSelectPreset = (p: (typeof PRESET_TEMPLATES)[0]) => {
     setDeployImage(p.image);
     setDeployName(p.name);
     setDeployHostPort(p.hostPort);
     setDeployContainerPort(p.containerPort);
     setDeployEnv(p.env);
-    checkDeployPort(p.hostPort);
   };
 
   const handleRunPreflight = async () => {
@@ -146,7 +171,7 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
       } else {
         const ports = preflightInput
           .split(/[\s,]+/)
-          .map((p) => parseInt(p.trim()))
+          .map((p) => parseInt(p.trim(), 10))
           .filter((p) => !isNaN(p) && p > 0 && p <= 65535);
         if (ports.length === 0) {
           warning('Please enter valid port numbers.');
@@ -178,7 +203,7 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
     setDeploying(true);
     try {
       const envObj: Record<string, string> = {};
-      deployEnv.split('\n').forEach(line => {
+      deployEnv.split('\n').forEach((line) => {
         const [k, ...v] = line.split('=');
         if (k && k.trim()) {
           envObj[k.trim()] = v.join('=').trim();
@@ -205,8 +230,8 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
   const handleAdoptProcess = async (app: AppItem) => {
     setName(app.name);
     setPort(app.port);
+    setHost(app.bind === '0.0.0.0' ? 'localhost' : app.bind);
     setActiveTab('custom');
-    // cmdline/cwd are redacted from list summaries; fetch the admin detail view.
     try {
       const det = await api.getAppDetail(app.id);
       setWorkdir(det.app.cwd || '');
@@ -271,7 +296,6 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
         custom_headers: parsedHeaders,
       });
 
-      // Override category and tags
       await api.patchApp(`custom:${customId}`, {
         category_id: categoryId,
         tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
@@ -301,9 +325,8 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
       try {
         const u = new URL(extUrl);
         parsedHost = u.hostname;
-        parsedPort = u.port ? parseInt(u.port) : (u.protocol === 'https:' ? 443 : 80);
+        parsedPort = u.port ? parseInt(u.port, 10) : u.protocol === 'https:' ? 443 : 80;
       } catch {
-        // Fallback port
         parsedPort = 80;
       }
 
@@ -334,7 +357,7 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
     }
   };
 
-  const handleManualDockerSubmit = async (e: React.FormEvent) => {
+  const handleManualDockerSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualDockerName.trim()) {
       warning('Please enter container name.');
@@ -347,879 +370,829 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
     setActiveTab('custom');
   };
 
-  // Containers with published ports are already managed via their docker entry;
-  // adopting them as custom apps would create a permanent false port conflict.
   const dockerApps = availableApps.filter((a) => a.source === 'docker' && !a.port);
+  const hasDockerContainers = availableApps.some((a) => a.source === 'docker');
+  const hostApps = availableApps.filter((a) => a.source === 'host');
   const containerRef = useFocusTrap<HTMLDivElement>(true, onClose);
 
+  const tabs: Array<{ id: AddModalTab; label: string; icon?: 'bolt' }> = [
+    { id: 'custom', label: 'Custom App' },
+    { id: 'process', label: 'From Process' },
+    { id: 'docker', label: 'From Docker' },
+    { id: 'external', label: 'External URL' },
+    { id: 'deploy', label: 'Deploy Container' },
+    { id: 'preflight', label: 'Preflight Collision Check', icon: 'bolt' },
+  ];
+
   return (
-    <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 1200 }}>
+    <div
+      className="modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         ref={containerRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-app-title"
-        className="modal-content"
-        style={{
-          width: '680px',
-          maxWidth: '95vw',
-          background: 'var(--surface-1)',
-          border: '1px solid rgba(255,255,255,0.12)',
-          borderRadius: '16px',
-          padding: '24px',
-          boxSizing: 'border-box',
-          overflowY: 'auto',
-          maxHeight: '90vh',
-        }}
+        className="modal-content modal-content--wide"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="c226" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+        <div className="modal-header">
           <div>
-            <h2 id="add-app-title" className="c227" style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: 'var(--text)' }}>Add Custom App</h2>
-            <div className="c228" style={{ fontSize: '13px', color: 'var(--muted)', marginTop: '2px' }}>
+            <h2 id="add-app-title" className="drawer-title">
+              Add Custom App
+            </h2>
+            <p className="drawer-subtitle">
               Track an app Portly can’t detect, adopt running services, or bookmark external web dashboards.
-            </div>
+            </p>
           </div>
-          <button type="button" className="c077" onClick={onClose} aria-label="Close"><Icon name="x" size={13} /></button>
-        </div>
-
-        {/* Tabs */}
-        <div className="c093" style={{ marginBottom: '20px' }}>
           <button
             type="button"
-            className={activeTab === 'custom' ? 'c094' : 'c095'}
-            onClick={() => setActiveTab('custom')}
+            className="btn-icon btn-sm is-ghost"
+            onClick={onClose}
+            aria-label="Close"
           >
-            Custom App
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'process' ? 'c094' : 'c095'}
-            onClick={() => setActiveTab('process')}
-          >
-            From Process
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'docker' ? 'c094' : 'c095'}
-            onClick={() => setActiveTab('docker')}
-          >
-            From Docker
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'external' ? 'c094' : 'c095'}
-            onClick={() => setActiveTab('external')}
-          >
-            External URL
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'deploy' ? 'c094' : 'c095'}
-            onClick={() => setActiveTab('deploy')}
-          >
-            Deploy Container
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'preflight' ? 'c094' : 'c095'}
-            onClick={() => setActiveTab('preflight')}
-          >
-            <Icon name="bolt" size={13} /> Preflight Collision Check
+            <Icon name="x" size={14} />
           </button>
         </div>
 
-        {/* Tab 1: From Host Process */}
-        {activeTab === 'process' && (
-          <div style={{ marginBottom: '20px', maxHeight: '320px', overflowY: 'auto' }}>
-            <div style={{ fontSize: '13px', color: 'var(--muted)', marginBottom: '10px' }}>
-              Select a running local process to adopt into Portly management:
-            </div>
-            {availableApps.filter((a) => a.source === 'host').length === 0 ? (
-              <div style={{ padding: '24px', textAlign: 'center', color: 'var(--muted)', fontSize: '13px' }}>
-                No host processes discovered yet.
-              </div>
-            ) : (
-              availableApps.filter((a) => a.source === 'host').map((h) => (
-                <div
-                  key={h.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '10px 14px',
-                    background: 'var(--surface-2)',
-                    borderRadius: '8px',
-                    marginBottom: '6px',
-                  }}
-                >
-                  <div>
-                    <span style={{ fontWeight: 600, color: 'var(--text)' }}>{h.name}</span>
-                    <span style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--accent)', marginLeft: '8px' }}>:{h.port}</span>
-                    <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '2px' }}>
-                      PID {h.pid} · {h.bind} · {h.process_name || 'process'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="c078"
-                    style={{ height: '30px', fontSize: '12px' }}
-                    onClick={() => handleAdoptProcess(h)}
-                  >
-                    Adopt
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        )}
+        {/* Wrapping Tab Bar */}
+        <div className="modal-tabs">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`tab-btn ${activeTab === tab.id ? 'is-active' : ''}`}
+              aria-pressed={activeTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.icon && <Icon name={tab.icon} size={13} />}
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </div>
 
-        {/* Tab 2: From Docker Container */}
-        {activeTab === 'docker' && (
-          <div style={{ marginBottom: '20px', maxHeight: '320px', overflowY: 'auto' }}>
-            <div style={{ fontSize: '13px', color: 'var(--muted)', marginBottom: '10px' }}>
-              Discovered Docker containers without published ports — adopt them to add management commands:
-            </div>
-            {dockerApps.length > 0 ? (
-              dockerApps.map((d) => (
-                <div
-                  key={d.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '10px 14px',
-                    background: 'var(--surface-2)',
-                    borderRadius: '8px',
-                    marginBottom: '6px',
-                  }}
-                >
-                  <div>
-                    <span style={{ fontWeight: 600, color: 'var(--text)' }}>{d.name}</span>
-                    <span style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--success)', marginLeft: '8px' }}>:{d.port}</span>
-                    <div style={{ fontSize: '11px', color: 'var(--muted)', marginTop: '2px' }}>
-                      Image: {d.image || d.container_name} · Status: {d.status}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="c078"
-                    style={{ height: '30px', fontSize: '12px' }}
-                    onClick={() => handleAdoptDocker(d)}
-                  >
-                    Adopt
-                  </button>
-                </div>
-              ))
-            ) : (
-              <div style={{ padding: '20px', background: 'var(--surface-2)', borderRadius: '10px' }}>
-                <p style={{ margin: '0 0 12px 0', fontSize: '13px', color: 'var(--warning)' }}>
-                  No active Docker containers discovered on socket. You can specify a container manually:
-                </p>
-                <form onSubmit={handleManualDockerSubmit} style={{ display: 'flex', gap: '10px' }}>
-                  <input
-                    type="text"
-                    name="manualDockerName"
-                    aria-label="Container name"
-                    autoComplete="off"
-                    placeholder="Container Name (e.g. postgres-prod)"
-                    value={manualDockerName}
-                    onChange={(e) => setManualDockerName(e.target.value)}
-                    className="c220"
-                    style={{ flex: 2 }}
-                    required
-                  />
-                  <input
-                    type="number"
-                    name="manualDockerPort"
-                    aria-label="Port"
-                    placeholder="Port"
-                    value={manualDockerPort}
-                    onChange={(e) => setManualDockerPort(parseInt(e.target.value) || 0)}
-                    className="c220"
-                    style={{ flex: 1 }}
-                    required
-                  />
-                  <button type="submit" className="c080">Pre-fill</button>
-                </form>
+        <div className="modal-body">
+          {/* From Host Process */}
+          {activeTab === 'process' && (
+            <>
+              <div className="inspector-section-desc">
+                Select a running local process to adopt into Portly management:
               </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 3: External URL */}
-        {activeTab === 'external' && (
-          <form onSubmit={handleExternalSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div style={{ fontSize: '13px', color: 'var(--muted)' }}>
-              Add remote web dashboards, NAS portals, router admin pages, or cloud services to Portly:
-            </div>
-            <div>
-              <label htmlFor="ext-name" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>App / Dashboard Name</label>
-              <input
-                id="ext-name"
-                name="extName"
-                type="text"
-                placeholder="e.g. Synology DSM or Proxmox VE"
-                value={extName}
-                onChange={(e) => setExtName(e.target.value)}
-                autoComplete="off"
-                className="c220"
-                style={{ width: '100%', boxSizing: 'border-box' }}
-                required
-              />
-            </div>
-            <div>
-              <label htmlFor="ext-url" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Full Target URL</label>
-              <input
-                id="ext-url"
-                name="extUrl"
-                type="url"
-                placeholder="https://192.168.1.50:8006 or https://nas.local:5001"
-                value={extUrl}
-                onChange={(e) => setExtUrl(e.target.value)}
-                autoComplete="off"
-                className="c220"
-                style={{ width: '100%', boxSizing: 'border-box' }}
-                required
-              />
-            </div>
-            <div className="portly-form-grid-2">
-              <div>
-                <label htmlFor="ext-category" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Category</label>
-                <select
-                  id="ext-category"
-                  name="extCategory"
-                  value={extCategory}
-                  onChange={(e) => setExtCategory(e.target.value)}
-                  className="c215"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
+              {hostApps.length === 0 ? (
+                <div className="inspector-section-desc">No host processes discovered yet.</div>
+              ) : (
+                <div className="modal-list">
+                  {hostApps.map((h) => (
+                    <div key={h.id} className="modal-list-row">
+                      <div>
+                        <div>
+                          <strong>{h.name}</strong>{' '}
+                          <span className="mono-num" style={{ color: 'var(--accent)' }}>
+                            :{h.port}
+                          </span>
+                        </div>
+                        <div className="field-hint mono-num">
+                          PID {h.pid} · {h.bind} · {h.process_name || 'process'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={() => handleAdoptProcess(h)}
+                      >
+                        Adopt
+                      </button>
+                    </div>
                   ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="ext-tags" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Tags</label>
-                <input
-                  id="ext-tags"
-                  name="extTags"
-                  type="text"
-                  value={extTags}
-                  onChange={(e) => setExtTags(e.target.value)}
-                  autoComplete="off"
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
-              <button type="button" className="c078" onClick={onClose}>Cancel</button>
-              <button type="submit" className="c080" disabled={submitting}>
-                {submitting ? 'Saving…' : 'Add Bookmark'}
-              </button>
-            </div>
-          </form>
-        )}
+                </div>
+              )}
+            </>
+          )}
 
-        {/* Tab 0: Custom App Form */}
-        {activeTab === 'custom' && (
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            {/* Name & Icon */}
-            <div className="portly-form-grid-name">
-              <div>
-                <label htmlFor="custom-name" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Name</label>
+          {/* From Docker Container */}
+          {activeTab === 'docker' && (
+            <>
+              <div className="inspector-section-desc">
+                Discovered Docker containers without published ports — adopt them to add management commands:
+              </div>
+              {dockerApps.length > 0 ? (
+                <div className="modal-list">
+                  {dockerApps.map((d) => (
+                    <div key={d.id} className="modal-list-row">
+                      <div>
+                        <div>
+                          <strong>{d.name}</strong>{' '}
+                          <span className="mono-num" style={{ color: 'var(--success)' }}>
+                            :{d.port}
+                          </span>
+                        </div>
+                        <div className="field-hint">
+                          Image: {d.image || d.container_name} · Status: {d.status}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        onClick={() => handleAdoptDocker(d)}
+                      >
+                        Adopt
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="inspector-section">
+                  <div className="inspector-banner is-warning">
+                    {hasDockerContainers
+                      ? 'All running containers already have published ports. You can specify a container manually:'
+                      : 'No Docker containers without published ports discovered on socket. You can specify a container manually:'}
+                  </div>
+                  <form onSubmit={handleManualDockerSubmit} className="inspector-actions-row">
+                    <input
+                      type="text"
+                      name="manualDockerName"
+                      aria-label="Container name"
+                      autoComplete="off"
+                      placeholder="Container Name (e.g. postgres-prod)"
+                      value={manualDockerName}
+                      onChange={(e) => setManualDockerName(e.target.value)}
+                      className="input"
+                      style={{ flex: 2 }}
+                      required
+                    />
+                    <input
+                      type="number"
+                      name="manualDockerPort"
+                      aria-label="Port"
+                      placeholder="Port"
+                      value={manualDockerPort}
+                      onChange={(e) => setManualDockerPort(parseInt(e.target.value, 10) || 0)}
+                      className="input mono-num"
+                      style={{ flex: 1 }}
+                      required
+                    />
+                    <button type="submit" className="btn-primary btn-sm">
+                      Pre-fill
+                    </button>
+                  </form>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* External URL */}
+          {activeTab === 'external' && (
+            <form onSubmit={handleExternalSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="inspector-section-desc">
+                Add remote web dashboards, NAS portals, router admin pages, or cloud services to Portly:
+              </div>
+              <div className="field-group">
+                <label htmlFor="ext-name" className="field-label">
+                  App / Dashboard Name
+                </label>
                 <input
-                  id="custom-name"
-                  name="customName"
+                  id="ext-name"
+                  name="extName"
                   type="text"
-                  placeholder="Billing API"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Synology DSM or Proxmox VE"
+                  value={extName}
+                  onChange={(e) => setExtName(e.target.value)}
                   autoComplete="off"
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
+                  className="input"
                   required
                 />
               </div>
-              <div>
-                <span style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Icon</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <div
-                    className="c233"
-                    style={{
-                      width: '34px',
-                      height: '34px',
-                      borderRadius: '8px',
-                      background: 'var(--accent)',
-                      color: 'var(--bg)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontWeight: 700,
-                    }}
+              <div className="field-group">
+                <label htmlFor="ext-url" className="field-label">
+                  Full Target URL
+                </label>
+                <input
+                  id="ext-url"
+                  name="extUrl"
+                  type="url"
+                  placeholder="https://192.168.1.50:8006 or https://nas.local:5001"
+                  value={extUrl}
+                  onChange={(e) => setExtUrl(e.target.value)}
+                  autoComplete="off"
+                  className="input"
+                  required
+                />
+              </div>
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="ext-category" className="field-label">
+                    Category
+                  </label>
+                  <select
+                    id="ext-category"
+                    name="extCategory"
+                    value={extCategory}
+                    onChange={(e) => setExtCategory(e.target.value)}
+                    className="select"
                   >
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field-group">
+                  <label htmlFor="ext-tags" className="field-label">
+                    Tags
+                  </label>
+                  <input
+                    id="ext-tags"
+                    name="extTags"
+                    type="text"
+                    value={extTags}
+                    onChange={(e) => setExtTags(e.target.value)}
+                    autoComplete="off"
+                    className="input"
+                  />
+                </div>
+              </div>
+              <div className="modal-footer" style={{ padding: '14px 0 0' }}>
+                <button type="button" className="btn-secondary" onClick={onClose}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-primary" disabled={submitting}>
+                  {submitting ? 'Saving…' : 'Add Bookmark'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Custom App Form */}
+          {activeTab === 'custom' && (
+            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="form-grid-name">
+                <div className="field-group">
+                  <label htmlFor="custom-name" className="field-label">
+                    Name
+                  </label>
+                  <input
+                    id="custom-name"
+                    name="customName"
+                    type="text"
+                    placeholder="Billing API"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    autoComplete="off"
+                    className="input"
+                    required
+                  />
+                </div>
+                <div className="field-group">
+                  <span className="field-label">Icon</span>
+                  <div className="modal-avatar" aria-hidden="true">
                     {(name || 'A').charAt(0).toUpperCase()}
                   </div>
                 </div>
               </div>
-            </div>
 
-            {/* Network: Host & Port */}
-            <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginTop: '6px' }}>Network</div>
-            <div className="portly-form-grid-2">
-              <div>
-                <label htmlFor="custom-host" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Host</label>
-                <input
-                  id="custom-host"
-                  name="customHost"
-                  type="text"
-                  value={host}
-                  onChange={(e) => setHost(e.target.value)}
-                  autoComplete="off"
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
+              <div className="inspector-section-title">Network</div>
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="custom-host" className="field-label">
+                    Host
+                  </label>
+                  <input
+                    id="custom-host"
+                    name="customHost"
+                    type="text"
+                    value={host}
+                    onChange={(e) => setHost(e.target.value)}
+                    autoComplete="off"
+                    className="input"
+                  />
+                </div>
+                <div className="field-group">
+                  <label htmlFor="custom-port" className="field-label">
+                    Port
+                  </label>
+                  <input
+                    id="custom-port"
+                    name="customPort"
+                    type="number"
+                    value={port}
+                    onChange={(e) => setPort(parseInt(e.target.value, 10) || 0)}
+                    className="input mono-num"
+                  />
+                </div>
               </div>
-              <div>
-                <label htmlFor="custom-port" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Port</label>
-                <input
-                  id="custom-port"
-                  name="customPort"
-                  type="number"
-                  value={port}
-                  onChange={(e) => setPort(parseInt(e.target.value) || 0)}
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
 
-            {/* Live Port Check */}
-            {portStatus && (
-              <div
-                aria-live="polite"
-                style={{ fontSize: '12px', color: portStatus.free ? 'var(--success)' : 'var(--danger)', display: 'flex', alignItems: 'center', gap: '6px' }}
-              >
-                <span style={{ display: 'inline-flex' }}><Icon name={portStatus.free ? 'check' : 'x'} size={13} color={portStatus.free ? 'var(--success)' : 'var(--danger)'} /></span>
-                <span>
-                  {portStatus.free
-                    ? `Port ${port} is free · opens http://${host}:${port}`
-                    : `Port ${port} is in use: ${portStatus.used_by}`}
-                </span>
-              </div>
-            )}
-
-            {/* Organize: Category & Tags */}
-            <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginTop: '6px' }}>Organize</div>
-            <div className="portly-form-grid-2">
-              <div>
-                <label htmlFor="custom-category" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Category</label>
-                <select
-                  id="custom-category"
-                  name="customCategory"
-                  value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
-                  className="c215"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
+              {portStatus && (
+                <div
+                  aria-live="polite"
+                  className={`inspector-banner ${portStatus.free ? 'is-success' : 'is-danger'}`}
                 >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
+                  <span>
+                    <Icon name={portStatus.free ? 'check' : 'x'} size={13} />{' '}
+                    {portStatus.free
+                      ? `Port ${port} is free · opens http://${host}:${port}`
+                      : `Port ${port} is in use: ${portStatus.used_by}`}
+                  </span>
+                </div>
+              )}
+
+              <div className="inspector-section-title">Organize</div>
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="custom-category" className="field-label">
+                    Category
+                  </label>
+                  <select
+                    id="custom-category"
+                    name="customCategory"
+                    value={categoryId}
+                    onChange={(e) => setCategoryId(e.target.value)}
+                    className="select"
+                  >
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field-group">
+                  <label htmlFor="custom-tags" className="field-label">
+                    Tags (comma-separated)
+                  </label>
+                  <input
+                    id="custom-tags"
+                    name="customTags"
+                    type="text"
+                    placeholder="internal, billing"
+                    value={tags}
+                    onChange={(e) => setTags(e.target.value)}
+                    autoComplete="off"
+                    className="input"
+                  />
+                </div>
+              </div>
+
+              <div className="inspector-section-title">Health Checks &amp; Probing</div>
+              <div className="form-grid-health">
+                <div className="field-group">
+                  <label htmlFor="custom-health-path" className="field-label">
+                    Health check path
+                  </label>
+                  <input
+                    id="custom-health-path"
+                    name="customHealthPath"
+                    autoComplete="off"
+                    type="text"
+                    placeholder="/health or /"
+                    value={healthPath}
+                    onChange={(e) => setHealthPath(e.target.value)}
+                    className="input"
+                  />
+                </div>
+                <div className="field-group">
+                  <label htmlFor="custom-health-interval" className="field-label">
+                    Interval (sec)
+                  </label>
+                  <input
+                    id="custom-health-interval"
+                    name="customHealthInterval"
+                    autoComplete="off"
+                    type="number"
+                    min={5}
+                    max={3600}
+                    value={healthInterval}
+                    onChange={(e) => setHealthInterval(parseInt(e.target.value, 10) || 30)}
+                    className="input mono-num"
+                  />
+                </div>
+              </div>
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="custom-expected-status" className="field-label">
+                    Expected status codes (comma-separated)
+                  </label>
+                  <input
+                    id="custom-expected-status"
+                    name="customExpectedStatus"
+                    autoComplete="off"
+                    type="text"
+                    placeholder="200,204,301,302"
+                    value={expectedStatus}
+                    onChange={(e) => setExpectedStatus(e.target.value)}
+                    className="input mono-num"
+                  />
+                </div>
+                <div className="field-group">
+                  <label htmlFor="custom-headers" className="field-label">
+                    Custom headers (JSON or KEY: VAL)
+                  </label>
+                  <input
+                    id="custom-headers"
+                    name="customHeaders"
+                    autoComplete="off"
+                    type="text"
+                    placeholder="Authorization: Bearer token123"
+                    value={customHeaders}
+                    onChange={(e) => setCustomHeaders(e.target.value)}
+                    className="input"
+                  />
+                </div>
+              </div>
+
+              <div className="inspector-section-title">Run Controls</div>
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="custom-start-cmd" className="field-label">
+                    Start command
+                  </label>
+                  <input
+                    id="custom-start-cmd"
+                    name="customStartCmd"
+                    type="text"
+                    placeholder="npm run start or python app.py"
+                    value={startCmd}
+                    onChange={(e) => setStartCmd(e.target.value)}
+                    autoComplete="off"
+                    className="input mono-num"
+                  />
+                </div>
+                <div className="field-group">
+                  <label htmlFor="custom-stop-cmd" className="field-label">
+                    Stop command
+                  </label>
+                  <input
+                    id="custom-stop-cmd"
+                    name="customStopCmd"
+                    type="text"
+                    placeholder="auto (terminate process)"
+                    value={stopCmd}
+                    onChange={(e) => setStopCmd(e.target.value)}
+                    autoComplete="off"
+                    className="input mono-num"
+                  />
+                </div>
+              </div>
+
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="custom-workdir" className="field-label">
+                    Working directory
+                  </label>
+                  <input
+                    id="custom-workdir"
+                    name="customWorkdir"
+                    type="text"
+                    placeholder="/opt/my-app"
+                    value={workdir}
+                    onChange={(e) => setWorkdir(e.target.value)}
+                    autoComplete="off"
+                    className="input mono-num"
+                  />
+                </div>
+                <div className="field-group">
+                  <label htmlFor="custom-log-file" className="field-label">
+                    Log file path
+                  </label>
+                  <input
+                    id="custom-log-file"
+                    name="customLogFile"
+                    type="text"
+                    placeholder="/var/log/my-app.log"
+                    value={logFile}
+                    onChange={(e) => setLogFile(e.target.value)}
+                    autoComplete="off"
+                    className="input mono-num"
+                  />
+                </div>
+              </div>
+
+              <div className="inspector-actions-row">
+                <label className="status-pill" style={{ cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    name="startOnBoot"
+                    checked={startOnBoot}
+                    onChange={(e) => setStartOnBoot(e.target.checked)}
+                    className="checkbox"
+                  />
+                  <span>Start on boot</span>
+                </label>
+                <label className="status-pill" style={{ cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    name="pin"
+                    checked={pin}
+                    onChange={(e) => setPin(e.target.checked)}
+                    className="checkbox"
+                  />
+                  <span>Pin to favorites</span>
+                </label>
+              </div>
+
+              <div className="modal-footer" style={{ padding: '14px 0 0', justifyContent: 'space-between' }}>
+                <span className="field-hint">Saved to your Portly SQLite store.</span>
+                <div className="inspector-actions-row">
+                  <button type="button" className="btn-secondary" onClick={onClose}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn-primary" disabled={submitting}>
+                    {submitting ? 'Adding…' : 'Add App'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {/* Deploy Container */}
+          {activeTab === 'deploy' && (
+            <form onSubmit={handleDeploySubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="inspector-section-desc">
+                Launch a new container directly from Docker registry with custom port bindings and automatic conflict checking:
+              </div>
+
+              <div className="field-group">
+                <span className="field-label">1-Click Quick Deploy Templates</span>
+                <div className="inspector-actions-row">
+                  {PRESET_TEMPLATES.map((tmpl) => (
+                    <button
+                      key={tmpl.name}
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => handleSelectPreset(tmpl)}
+                    >
+                      + {tmpl.label}
+                    </button>
                   ))}
-                </select>
+                </div>
               </div>
-              <div>
-                <label htmlFor="custom-tags" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Tags (comma-separated)</label>
-                <input
-                  id="custom-tags"
-                  name="customTags"
-                  type="text"
-                  placeholder="internal, billing"
-                  value={tags}
-                  onChange={(e) => setTags(e.target.value)}
-                  autoComplete="off"
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
 
-            {/* Health Probing Settings */}
-            <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginTop: '6px' }}>Health Checks & Probing</div>
-            <div className="portly-form-grid-health">
-              <div>
-                <label htmlFor="custom-health-path" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Health check path</label>
-                <input
-                  id="custom-health-path"
-                  name="customHealthPath"
-                  autoComplete="off"
-                  type="text"
-                  placeholder="/health or /"
-                  value={healthPath}
-                  onChange={(e) => setHealthPath(e.target.value)}
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-              <div>
-                <label htmlFor="custom-health-interval" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Interval (sec)</label>
-                <input
-                  id="custom-health-interval"
-                  name="customHealthInterval"
-                  autoComplete="off"
-                  type="number"
-                  min={5}
-                  max={3600}
-                  value={healthInterval}
-                  onChange={(e) => setHealthInterval(parseInt(e.target.value) || 30)}
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
-            <div className="portly-form-grid-2">
-              <div>
-                <label htmlFor="custom-expected-status" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Expected status codes (comma-separated)</label>
-                <input
-                  id="custom-expected-status"
-                  name="customExpectedStatus"
-                  autoComplete="off"
-                  type="text"
-                  placeholder="200,204,301,302"
-                  value={expectedStatus}
-                  onChange={(e) => setExpectedStatus(e.target.value)}
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-              <div>
-                <label htmlFor="custom-headers" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Custom headers (JSON or KEY: VAL)</label>
-                <input
-                  id="custom-headers"
-                  name="customHeaders"
-                  autoComplete="off"
-                  type="text"
-                  placeholder='Authorization: Bearer token123'
-                  value={customHeaders}
-                  onChange={(e) => setCustomHeaders(e.target.value)}
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="deploy-image" className="field-label">
+                    Image Tag (e.g. redis:7-alpine, postgres:16)
+                  </label>
+                  <input
+                    id="deploy-image"
+                    name="deploy_image"
+                    autoComplete="off"
+                    type="text"
+                    required
+                    placeholder="e.g. redis:7-alpine"
+                    value={deployImage}
+                    onChange={(e) => setDeployImage(e.target.value)}
+                    className="input"
+                  />
+                </div>
 
-            {/* Run Controls */}
-            <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)', marginTop: '6px' }}>Run Controls</div>
-            <div className="portly-form-grid-2">
-              <div>
-                <label htmlFor="custom-start-cmd" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Start command</label>
-                <input
-                  id="custom-start-cmd"
-                  name="customStartCmd"
-                  type="text"
-                  placeholder="npm run start or python app.py"
-                  value={startCmd}
-                  onChange={(e) => setStartCmd(e.target.value)}
-                  autoComplete="off"
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
+                <div className="field-group">
+                  <label htmlFor="deploy-name" className="field-label">
+                    Container Name
+                  </label>
+                  <input
+                    id="deploy-name"
+                    name="deploy_name"
+                    autoComplete="off"
+                    type="text"
+                    required
+                    placeholder="e.g. my-redis"
+                    value={deployName}
+                    onChange={(e) => setDeployName(e.target.value)}
+                    className="input"
+                  />
+                </div>
               </div>
-              <div>
-                <label htmlFor="custom-stop-cmd" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Stop command</label>
-                <input
-                  id="custom-stop-cmd"
-                  name="customStopCmd"
-                  type="text"
-                  placeholder="auto (terminate process)"
-                  value={stopCmd}
-                  onChange={(e) => setStopCmd(e.target.value)}
-                  autoComplete="off"
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
 
-            <div className="portly-form-grid-2">
-              <div>
-                <label htmlFor="custom-workdir" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Working directory</label>
-                <input
-                  id="custom-workdir"
-                  name="customWorkdir"
-                  type="text"
-                  placeholder="/opt/my-app"
-                  value={workdir}
-                  onChange={(e) => setWorkdir(e.target.value)}
-                  autoComplete="off"
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
+              <div className="form-grid-2">
+                <div className="field-group">
+                  <label htmlFor="deploy-host-port" className="field-label">
+                    Host Port
+                  </label>
+                  <input
+                    id="deploy-host-port"
+                    name="deploy_host_port"
+                    autoComplete="off"
+                    type="number"
+                    required
+                    value={deployHostPort}
+                    onChange={(e) => setDeployHostPort(parseInt(e.target.value, 10) || 0)}
+                    className="input mono-num"
+                  />
+                  {deployPortStatus && (
+                    <div
+                      aria-live="polite"
+                      className={`inspector-banner ${deployPortStatus.free ? 'is-success' : 'is-danger'}`}
+                    >
+                      <span>
+                        <Icon name={deployPortStatus.free ? 'check' : 'x'} size={13} />{' '}
+                        {deployPortStatus.free
+                          ? 'Port is free to bind'
+                          : `Port conflict: ${deployPortStatus.used_by}`}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="field-group">
+                  <label htmlFor="deploy-container-port" className="field-label">
+                    Container Port / Protocol
+                  </label>
+                  <input
+                    id="deploy-container-port"
+                    name="deploy_container_port"
+                    autoComplete="off"
+                    type="text"
+                    required
+                    placeholder="e.g. 80/tcp or 6379/tcp"
+                    value={deployContainerPort}
+                    onChange={(e) => setDeployContainerPort(e.target.value)}
+                    className="input mono-num"
+                  />
+                </div>
+              </div>
+
+              <div className="field-group">
+                <label htmlFor="deploy-env" className="field-label">
+                  Environment Variables (KEY=VALUE, one per line)
+                </label>
+                <textarea
+                  id="deploy-env"
+                  rows={3}
+                  placeholder="FOO=bar&#10;PORT=80"
+                  value={deployEnv}
+                  onChange={(e) => setDeployEnv(e.target.value)}
+                  className="textarea mono-num"
                 />
               </div>
-              <div>
-                <label htmlFor="custom-log-file" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>Log file path</label>
-                <input
-                  id="custom-log-file"
-                  name="customLogFile"
-                  type="text"
-                  placeholder="/var/log/my-app.log"
-                  value={logFile}
-                  onChange={(e) => setLogFile(e.target.value)}
-                  autoComplete="off"
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
 
-            {/* Switches */}
-            <div style={{ display: 'flex', gap: '20px', marginTop: '6px' }}>
-              <label style={{ fontSize: '13px', color: 'var(--text)', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  name="startOnBoot"
-                  checked={startOnBoot}
-                  onChange={(e) => setStartOnBoot(e.target.checked)}
-                  className="c173"
-                />
-                Start on boot
-              </label>
-              <label style={{ fontSize: '13px', color: 'var(--text)', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  name="pin"
-                  checked={pin}
-                  onChange={(e) => setPin(e.target.checked)}
-                  className="c173"
-                />
-                Pin to favorites
-              </label>
-            </div>
-
-            {/* Footer */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '14px', borderTop: '1px solid rgba(255,255,255,0.07)', paddingTop: '16px' }}>
-              <span style={{ fontSize: '12px', color: 'var(--muted)' }}>Saved to your Portly SQLite store.</span>
-              <div style={{ display: 'flex', gap: '10px' }}>
-                <button type="button" className="c078" onClick={onClose}>Cancel</button>
-                <button type="submit" className="c080" disabled={submitting}>
-                  {submitting ? 'Adding…' : 'Add App'}
+              <div className="modal-footer" style={{ padding: '14px 0 0' }}>
+                <button type="button" className="btn-secondary" onClick={onClose}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={deploying || (deployPortStatus !== null && !deployPortStatus.free)}
+                >
+                  {deploying ? 'Deploying Container…' : 'Deploy Container'}
                 </button>
               </div>
-            </div>
-          </form>
-        )}
+            </form>
+          )}
 
-        {/* Tab 4: Deploy New Container */}
-        {activeTab === 'deploy' && (
-          <form onSubmit={handleDeploySubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div style={{ fontSize: '13px', color: 'var(--muted)' }}>
-              Launch a new container directly from Docker registry with custom port bindings and automatic conflict checking:
-            </div>
+          {/* Preflight Collision Check */}
+          {activeTab === 'preflight' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="inspector-section-desc">
+                Preflight checks validate whether ports declared in a <code>docker run</code> command, a <code>docker-compose.yml</code> file, or a list of ports are available before launching.
+              </div>
 
-            {/* Quick Templates */}
-            <div>
-              <span style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '8px' }}>
-                1-Click Quick Deploy Templates
-              </span>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {PRESET_TEMPLATES.map((tmpl) => (
+              <div className="segmented" role="group" aria-label="Preflight input mode">
+                {(['command', 'compose', 'ports'] as const).map((m) => (
                   <button
-                    key={tmpl.name}
+                    key={m}
                     type="button"
-                    className="c078"
-                    style={{ fontSize: '12px', padding: '4px 10px', height: '28px' }}
-                    onClick={() => handleSelectPreset(tmpl)}
+                    className={`segmented-btn ${preflightMode === m ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setPreflightMode(m);
+                      setPreflightResult(null);
+                      if (m === 'command') setPreflightInput('docker run -d -p 8080:80 -p 5432:5432 postgres');
+                      else if (m === 'compose') {
+                        setPreflightInput(
+                          'version: "3.8"\nservices:\n  web:\n    image: nginx\n    ports:\n      - "8080:80"\n  db:\n    image: redis\n    ports:\n      - "6379:6379"',
+                        );
+                      } else setPreflightInput('3000, 5432, 6379, 8080');
+                    }}
                   >
-                    + {tmpl.label}
+                    {m === 'command' ? 'Docker Run Command' : m === 'compose' ? 'Docker Compose YAML' : 'Port List'}
                   </button>
                 ))}
               </div>
-            </div>
 
-            <div className="portly-form-grid-2">
-              <div>
-                <label htmlFor="deploy-image" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>
-                  Image Tag (e.g. redis:7-alpine, postgres:16)
-                </label>
-                <input
-                  id="deploy-image"
-                  name="deploy_image"
-                  autoComplete="off"
-                  type="text"
-                  required
-                  placeholder="e.g. redis:7-alpine"
-                  value={deployImage}
-                  onChange={(e) => setDeployImage(e.target.value)}
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-
-              <div>
-                <label htmlFor="deploy-name" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>
-                  Container Name
-                </label>
-                <input
-                  id="deploy-name"
-                  name="deploy_name"
-                  autoComplete="off"
-                  type="text"
-                  required
-                  placeholder="e.g. my-redis"
-                  value={deployName}
-                  onChange={(e) => setDeployName(e.target.value)}
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
-
-            <div className="portly-form-grid-2">
-              <div>
-                <label htmlFor="deploy-host-port" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>
-                  Host Port
-                </label>
-                <input
-                  id="deploy-host-port"
-                  name="deploy_host_port"
-                  autoComplete="off"
-                  type="number"
-                  required
-                  value={deployHostPort}
-                  onChange={(e) => {
-                    const p = parseInt(e.target.value) || 0;
-                    setDeployHostPort(p);
-                    checkDeployPort(p);
-                  }}
-                  className="c218"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-                {deployPortStatus && (
-                  <div style={{ fontSize: '11px', marginTop: '4px', color: deployPortStatus.free ? 'var(--success)' : 'var(--danger)' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}><Icon name={deployPortStatus.free ? 'check' : 'x'} size={13} /> {deployPortStatus.free ? 'Port is free to bind' : `Port conflict: ${deployPortStatus.used_by}`}</span>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label htmlFor="deploy-container-port" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>
-                  Container Port / Protocol
-                </label>
-                <input
-                  id="deploy-container-port"
-                  name="deploy_container_port"
-                  autoComplete="off"
-                  type="text"
-                  required
-                  placeholder="e.g. 80/tcp or 6379/tcp"
-                  value={deployContainerPort}
-                  onChange={(e) => setDeployContainerPort(e.target.value)}
-                  className="c220"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="deploy-env" style={{ display: 'block', fontSize: '12px', color: 'var(--muted)', marginBottom: '6px' }}>
-                Environment Variables (KEY=VALUE, one per line)
-              </label>
-              <textarea
-                id="deploy-env"
-                rows={3}
-                placeholder="FOO=bar&#10;PORT=80"
-                value={deployEnv}
-                onChange={(e) => setDeployEnv(e.target.value)}
-                className="c220"
-                style={{ width: '100%', boxSizing: 'border-box', fontFamily: 'JetBrains Mono, monospace', fontSize: '12px' }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '12px', alignItems: 'center', justifyContent: 'flex-end', marginTop: '10px' }}>
-              <button type="button" className="c078" onClick={onClose}>Cancel</button>
-              <button
-                type="submit"
-                className="c080"
-                disabled={deploying || (deployPortStatus !== null && !deployPortStatus.free)}
-              >
-                {deploying ? 'Deploying Container…' : 'Deploy Container'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Tab 5: Preflight Collision Check (D-10, F-5) */}
-        {activeTab === 'preflight' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div style={{ fontSize: '13px', color: 'var(--muted)', lineHeight: 1.5 }}>
-              Preflight checks validate whether ports declared in a <code style={{ color: 'var(--accent)' }}>docker run</code> command, a <code style={{ color: 'var(--accent)' }}>docker-compose.yml</code> file, or a list of ports are available before launching.
-            </div>
-
-            <div style={{ display: 'flex', gap: '10px' }}>
-              {(['command', 'compose', 'ports'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    setPreflightMode(m);
-                    setPreflightResult(null);
-                    if (m === 'command') setPreflightInput('docker run -d -p 8080:80 -p 5432:5432 postgres');
-                    else if (m === 'compose') setPreflightInput('version: "3.8"\nservices:\n  web:\n    image: nginx\n    ports:\n      - "8080:80"\n  db:\n    image: redis\n    ports:\n      - "6379:6379"');
-                    else setPreflightInput('3000, 5432, 6379, 8080');
-                  }}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '7px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    background: preflightMode === m ? 'var(--accent)' : 'rgba(255,255,255,0.06)',
-                    color: preflightMode === m ? 'var(--on-accent)' : 'var(--text)',
-                    border: 0,
-                  }}
-                >
-                  {m === 'command' ? 'Docker Run Command' : m === 'compose' ? 'Docker Compose YAML' : 'Port List'}
-                </button>
-              ))}
-            </div>
-
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const file = e.dataTransfer.files[0];
-                if (file) {
-                  const reader = new FileReader();
-                  reader.onload = (event) => {
-                    const text = event.target?.result as string;
-                    if (text) {
-                      setPreflightMode('compose');
-                      setPreflightInput(text);
-                      success(`Loaded '${file.name}' into Preflight!`);
-                    }
-                  };
-                  reader.readAsText(file);
-                }
-              }}
-              style={{
-                border: '1px dashed rgba(255,255,255,0.15)',
-                borderRadius: '8px',
-                padding: '10px 14px',
-                background: 'rgba(255,255,255,0.02)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                <label htmlFor="preflight-input" style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                  {preflightMode === 'command' ? 'Command Line Invocation' : preflightMode === 'compose' ? 'Compose YAML Definition (or drop .yml file here)' : 'Comma or Space-separated Ports'}
-                </label>
-                <span style={{ fontSize: '11px', color: 'var(--muted)' }}>Drag & drop .yml file supported</span>
-              </div>
-              <textarea
-                id="preflight-input"
-                rows={6}
-                value={preflightInput}
-                onChange={(e) => setPreflightInput(e.target.value)}
-                className="c220"
-                style={{ width: '100%', boxSizing: 'border-box', fontFamily: 'JetBrains Mono, monospace', fontSize: '12px' }}
-                placeholder={preflightMode === 'command' ? 'docker run -p 8080:80 …' : 'services:\n  …'}
-              />
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-              <button
-                type="button"
-                className="c080"
-                disabled={preflightChecking}
-                onClick={handleRunPreflight}
-                style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
-                {preflightChecking ? 'Checking Collisions…' : 'Run Preflight Check'}
-              </button>
-            </div>
-
-            {/* Results */}
-            {preflightResult && (
               <div
-                style={{
-                  background: 'var(--surface-1)',
-                  borderRadius: '10px',
-                  padding: '16px',
-                  border: `1px solid ${preflightResult.has_collision ? 'rgba(255, 138, 138, 0.3)' : 'rgba(94, 234, 212, 0.3)'}`,
+                className="modal-dropzone"
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const file = e.dataTransfer.files[0];
+                  if (file) {
+                    const reader = new FileReader();
+                    reader.onload = (event) => {
+                      const text = event.target?.result as string;
+                      if (text) {
+                        setPreflightMode('compose');
+                        setPreflightInput(text);
+                        success(`Loaded '${file.name}' into Preflight!`);
+                      }
+                    };
+                    reader.readAsText(file);
+                  }
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
-                  <span style={{ display: 'inline-flex' }}><Icon name={preflightResult.has_collision ? 'warning' : 'check'} size={18} color={preflightResult.has_collision ? 'var(--warning)' : 'var(--success)'} /></span>
-                  <div style={{ fontSize: '14px', fontWeight: 600, color: preflightResult.has_collision ? 'var(--danger)' : 'var(--success)' }}>
-                    {preflightResult.has_collision
-                      ? `${preflightResult.collisions.length} Port Collision(s) Detected!`
-                      : 'All Requested Ports Available!'}
-                  </div>
+                <div className="inspector-section-header">
+                  <label htmlFor="preflight-input" className="field-label">
+                    {preflightMode === 'command'
+                      ? 'Command Line Invocation'
+                      : preflightMode === 'compose'
+                      ? 'Compose YAML Definition (or drop .yml file here)'
+                      : 'Comma or Space-separated Ports'}
+                  </label>
+                  <span className="field-hint">Drag &amp; drop .yml file supported</span>
                 </div>
-
-                {preflightResult.has_collision ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {preflightResult.collisions.map((col, idx) => {
-                      const detail = preflightResult.details?.find((d) => d.requested_port === col.port);
-                      const suggested = detail?.suggested_port;
-
-                      return (
-                        <div
-                          key={idx}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            padding: '8px 12px',
-                            background: 'var(--surface-input)',
-                            borderRadius: '6px',
-                            fontSize: '12px',
-                            gap: '8px',
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <span style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--danger)', fontWeight: 600 }}>
-                              Port {col.port}/{col.proto || 'tcp'}
-                            </span>
-                            <span style={{ color: 'var(--text)' }}>
-                              Bound by: <strong style={{ color: 'var(--warning)' }}>{col.service_name || col.owner || 'Unknown Socket'}</strong>
-                            </span>
-                            <span style={{ color: 'var(--muted)', fontSize: '11px' }}>
-                              Source: {col.source || 'host'}
-                            </span>
-                          </div>
-
-                          {suggested && (
-                            <button
-                              type="button"
-                              className="c078"
-                              style={{ fontSize: '11px', padding: '2px 8px', color: 'var(--success)', borderColor: 'rgba(94, 234, 212, 0.3)', whiteSpace: 'nowrap' }}
-                              title={`Replace port ${col.port} with free port ${suggested}`}
-                              onClick={() => {
-                                const oldP = String(col.port);
-                                const newP = String(suggested);
-                                const portRegex = new RegExp(`(^|[^0-9])${oldP}(?![0-9])`, 'g');
-                                setPreflightInput((prev) => prev.replace(portRegex, `$1${newP}`));
-                                success(`Remapped port ${oldP} -> ${newP}! Click Preflight to re-verify.`);
-                              }}
-                            >
-                              Use Free :{suggested} →
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                    Checked {preflightResult.checked_ports.length} port(s): {preflightResult.checked_ports.join(', ')}. No socket or container conflicts found.
-                  </div>
-                )}
+                <textarea
+                  id="preflight-input"
+                  rows={6}
+                  value={preflightInput}
+                  onChange={(e) => setPreflightInput(e.target.value)}
+                  className="textarea mono-num"
+                  placeholder={preflightMode === 'command' ? 'docker run -p 8080:80 …' : 'services:\n  …'}
+                />
               </div>
-            )}
-          </div>
-        )}
+
+              <div className="inspector-actions-row" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={preflightChecking}
+                  onClick={handleRunPreflight}
+                >
+                  {preflightChecking ? 'Checking Collisions…' : 'Run Preflight Check'}
+                </button>
+              </div>
+
+              {preflightResult && (
+                <div className="inspector-section">
+                  <div
+                    className={`inspector-banner ${
+                      preflightResult.has_collision ? 'is-danger' : 'is-success'
+                    }`}
+                  >
+                    <span>
+                      <Icon name={preflightResult.has_collision ? 'warning' : 'check'} size={16} />{' '}
+                      {preflightResult.has_collision
+                        ? `${preflightResult.collisions.length} Port Collision(s) Detected!`
+                        : 'All Requested Ports Available!'}
+                    </span>
+                  </div>
+
+                  {preflightResult.has_collision ? (
+                    <div className="modal-list">
+                      {preflightResult.collisions.map((col, idx) => {
+                        const detail = preflightResult.details?.find(
+                          (d) => d.requested_port === col.port,
+                        );
+                        const suggested = detail?.suggested_port;
+
+                        return (
+                          <div key={idx} className="modal-list-row">
+                            <div className="inspector-actions-row">
+                              <span className="badge badge-danger badge-mono">
+                                Port {col.port}/{col.proto || 'tcp'}
+                              </span>
+                              <span>
+                                Bound by: <strong>{col.service_name || col.owner || 'Unknown Socket'}</strong>
+                              </span>
+                              <span className="field-hint">Source: {col.source || 'host'}</span>
+                            </div>
+
+                            {suggested && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-xs"
+                                title={`Replace port ${col.port} with free port ${suggested}`}
+                                onClick={() => {
+                                  const oldP = String(col.port);
+                                  const newP = String(suggested);
+                                  const portRegex = new RegExp(`(^|[^0-9])${oldP}(?![0-9])`, 'g');
+                                  setPreflightInput((prev) => prev.replace(portRegex, `$1${newP}`));
+                                  success(`Remapped port ${oldP} -> ${newP}! Click Preflight to re-verify.`);
+                                }}
+                              >
+                                Use Free :{suggested} →
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="inspector-section-desc">
+                      Checked {preflightResult.checked_ports.length} port(s):{' '}
+                      {preflightResult.checked_ports.join(', ')}. No socket or container conflicts found.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
 };
+
+export default AddAppModal;
