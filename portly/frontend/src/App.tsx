@@ -14,7 +14,10 @@ import { usePortlyFilters } from './hooks/usePortlyFilters';
 import { useSafeMode } from './hooks/useSafeMode';
 import { AppsProvider, useApps } from './state/AppsContext';
 import { TelemetryProvider, useTelemetry } from './state/TelemetryContext';
-import { isThemeId, type ThemeSetting } from './theme/themes';
+import { DEFAULT_LAYOUT, resolveLayoutId } from './layouts/registry';
+import type { LayoutId } from './layouts/types';
+import type { AppearancePatch } from './components/AppearanceSettings';
+import { THEMES, isThemeId, type ThemeSetting } from './theme/themes';
 import { useTheme } from './theme/useTheme';
 import type { AppItem, Category } from './types';
 
@@ -95,6 +98,8 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [density, setDensity] = useState<'compact' | 'comfy'>('compact');
+  const [layout, setLayout] = useState<LayoutId>(DEFAULT_LAYOUT);
+  const [showSystemPorts, setShowSystemPorts] = useState(false);
   const [theme, setTheme] = useState<Theme>('dark');
   const [accent, setAccent] = useState('#7C93FF');
   const [kioskMode, setKioskMode] = useState(false);
@@ -148,6 +153,10 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     }
     if (settings.theme && (settings.theme === 'system' || isThemeId(settings.theme))) {
       setTheme(settings.theme);
+    }
+    if (settings.layout) setLayout(resolveLayoutId(settings.layout));
+    if (settings.show_system_ports !== undefined) {
+      setShowSystemPorts(settings.show_system_ports === 'true');
     }
     const savedAccent = settings.accent || settings.accent_color;
     if (savedAccent) setAccent(savedAccent);
@@ -410,6 +419,42 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     const next = order[(idx === -1 ? 0 : idx + 1) % order.length];
     setTheme(next);
     void api.updateSettings({ theme: next }).catch(() => {});
+  };
+
+  const handleAppearanceChange = async (patch: AppearancePatch) => {
+    const prev = { layout, theme, accent, showSystemPorts };
+    const payload: Record<string, string> = {};
+    if (patch.layout !== undefined) {
+      setLayout(patch.layout);
+      payload.layout = patch.layout;
+    }
+    if (patch.theme !== undefined) {
+      setTheme(patch.theme);
+      payload.theme = patch.theme;
+      const def = THEMES.find((t) => t.id === patch.theme);
+      if (def) {
+        setAccent(def.swatch[2]);
+        payload.accent = def.swatch[2];
+      }
+    }
+    if (patch.accent !== undefined) {
+      setAccent(patch.accent);
+      payload.accent = patch.accent;
+    }
+    if (patch.show_system_ports !== undefined) {
+      setShowSystemPorts(patch.show_system_ports);
+      payload.show_system_ports = String(patch.show_system_ports);
+    }
+    if (Object.keys(payload).length === 0) return;
+    try {
+      await api.updateSettings(payload);
+    } catch (err: any) {
+      setLayout(prev.layout);
+      setTheme(prev.theme);
+      setAccent(prev.accent);
+      setShowSystemPorts(prev.showSystemPorts);
+      error(`Failed to save appearance settings: ${err?.message || 'Error'}`);
+    }
   };
 
   const detailApp = useMemo(
@@ -770,6 +815,9 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
         {showCustomize && (
           <CustomizeDrawer
             onClose={() => setShowCustomize(false)}
+            layout={layout}
+            showSystemPorts={showSystemPorts}
+            onChangeAppearance={(patch) => void handleAppearanceChange(patch)}
             viewType={filters.viewType}
             onChangeViewType={filters.setViewType}
             defaultNav={filters.defaultNav}

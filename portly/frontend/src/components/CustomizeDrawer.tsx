@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import type { ThemeSetting } from '../theme/themes';
+import type { LayoutId } from '../layouts/types';
+import { THEMES, type ThemeSetting } from '../theme/themes';
 import type { Category, Rule } from '../types';
+import { AppearanceSettings, type AppearancePatch } from './AppearanceSettings';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 
@@ -10,6 +12,11 @@ export type Theme = ThemeSetting;
 
 interface CustomizeDrawerProps {
   onClose: () => void;
+  layout?: LayoutId;
+  onChangeLayout?: (layout: LayoutId) => void;
+  showSystemPorts?: boolean;
+  onChangeShowSystemPorts?: (show: boolean) => void;
+  onChangeAppearance?: (patch: AppearancePatch) => void;
   viewType: 'table' | 'grid' | 'list' | 'board';
   onChangeViewType: (vt: 'table' | 'grid' | 'list' | 'board') => void;
   defaultNav?: string;
@@ -31,15 +38,6 @@ interface CustomizeDrawerProps {
   onToggleField: (field: string) => void;
   readOnly?: boolean;
 }
-
-const ACCENT_PRESETS = [
-  { color: '#7C93FF', label: 'Indigo' },
-  { color: '#5EEAD4', label: 'Teal' },
-  { color: '#FBBF77', label: 'Amber' },
-  { color: '#F5A3D0', label: 'Rose' },
-  { color: '#B6E36B', label: 'Lime' },
-  { color: '#C4B5FD', label: 'Violet' },
-];
 
 function parseHexRgb(hex: string): [number, number, number] | null {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
@@ -78,6 +76,11 @@ function mixHex(hexA: string, hexB: string, weightA: number): string {
 
 export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
   onClose,
+  layout = 'd',
+  onChangeLayout,
+  showSystemPorts = false,
+  onChangeShowSystemPorts,
+  onChangeAppearance,
   viewType,
   onChangeViewType,
   defaultNav = 'home',
@@ -221,53 +224,26 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
         </div>
 
         <div className="drawer-body">
-          {/* Theme & Accent */}
-          <div className="customize-section">
-            <div className="inspector-section-title" style={{ marginBottom: 'var(--space-2)' }}>
-              Theme
-            </div>
-            <div className="theme-swatch-grid">
-              {(['dark', 'light', 'oled', 'system'] as Theme[]).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  className={`theme-swatch-btn${theme === t ? ' is-active' : ''}`}
-                  onClick={() => onChangeTheme(t)}
-                  style={{ textTransform: 'capitalize' }}
-                >
-                  {t === 'oled' ? 'OLED' : t}
-                </button>
-              ))}
-            </div>
+          {/* Appearance: Layout, Theme, Accent, System Ports */}
+          <AppearanceSettings
+            layout={layout}
+            theme={theme}
+            accent={accent}
+            showSystemPorts={showSystemPorts}
+            readOnly={readOnly}
+            onChange={(patch) => {
+              if (onChangeAppearance) {
+                onChangeAppearance(patch);
+                return;
+              }
+              if (patch.layout !== undefined) onChangeLayout?.(patch.layout);
+              if (patch.theme !== undefined) onChangeTheme(patch.theme);
+              if (patch.accent !== undefined) onChangeAccent(patch.accent);
+              if (patch.show_system_ports !== undefined) onChangeShowSystemPorts?.(patch.show_system_ports);
+            }}
+          />
 
-            <div
-              className="inspector-section-title"
-              style={{ marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)' }}
-            >
-              Accent Color
-            </div>
-            <div className="accent-swatch-row">
-              {ACCENT_PRESETS.map(({ color, label }) => (
-                <button
-                  key={color}
-                  type="button"
-                  aria-label={`Color ${label} (${color})`}
-                  onClick={() => onChangeAccent(color)}
-                  className={`accent-swatch-btn${accent.toLowerCase() === color.toLowerCase() ? ' is-active' : ''}`}
-                  style={{ backgroundColor: color }}
-                />
-              ))}
-              <input
-                type="color"
-                aria-label="Custom accent color"
-                title="Custom accent color"
-                value={/^#[0-9a-f]{6}$/i.test(accent) ? accent : ACCENT_PRESETS[0].color}
-                onChange={(e) => onChangeAccent(e.target.value)}
-                className="accent-swatch-btn"
-                style={{ padding: 0, cursor: 'pointer' }}
-              />
-            </div>
-
+          <div className="customize-section" style={{ paddingTop: 0 }}>
             {(() => {
               const resolvedMode =
                 theme === 'system'
@@ -276,10 +252,10 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
                       ? 'dark'
                       : 'light')
                   : theme;
-              const surfaceHex =
-                resolvedMode === 'light' ? '#FFFFFF' : resolvedMode === 'oled' ? '#0A0B0F' : '#131620';
-              const effectiveAccent =
-                resolvedMode === 'light' ? mixHex(accent, '#0F172A', 0.72) : accent;
+              const def = THEMES.find((t) => t.id === resolvedMode);
+              const surfaceHex = def ? def.swatch[1] : '#131620';
+              const isLightScheme = def?.scheme === 'light';
+              const effectiveAccent = isLightScheme ? mixHex(accent, '#0F172A', 0.72) : accent;
               const ratio = contrastRatio(effectiveAccent, surfaceHex);
               const aaPass = ratio >= 4.5;
               return (
@@ -287,7 +263,6 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
                   className="system-metric-card"
                   aria-label="Live accent contrast preview"
                   style={{
-                    marginTop: 'var(--space-3)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
