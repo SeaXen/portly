@@ -381,11 +381,19 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
                 compose_project = labels.get("com.docker.compose.project", "")
                 compose_service = labels.get("com.docker.compose.service", "")
 
+                host_cfg = c.attrs.get("HostConfig") or {}
+                network_mode = host_cfg.get("NetworkMode", "")
+
                 # Published port mappings: format container_port -> [{'HostIp': '0.0.0.0', 'HostPort': '5432'}]
                 ports_dict = c.attrs.get("NetworkSettings", {}).get("Ports") or {}
                 # If stopped or NetworkSettings.Ports is empty, fallback to HostConfig.PortBindings
-                if not ports_dict or not any(ports_dict.values()):
-                    host_bindings = c.attrs.get("HostConfig", {}).get("PortBindings") or {}
+                # (except host/container network modes where PortBindings are ignored by Docker)
+                if (
+                    (not ports_dict or not any(ports_dict.values()))
+                    and network_mode != "host"
+                    and not str(network_mode).startswith("container:")
+                ):
+                    host_bindings = host_cfg.get("PortBindings") or {}
                     if host_bindings:
                         ports_dict = host_bindings
 
@@ -397,7 +405,6 @@ def discover_docker_containers() -> List[Dict[str, Any]]:
 
                 created_at = c.attrs.get("Created", "")
                 container_pid = state_dict.get("Pid") or 0
-                network_mode = (c.attrs.get("HostConfig") or {}).get("NetworkMode", "")
                 
                 # Stats calculation
                 stats = get_cached_container_stats(c_id)

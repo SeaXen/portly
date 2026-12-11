@@ -161,3 +161,31 @@ def test_merge_suppresses_container_owned_host_processes_and_enriches_host_netwo
     assert systor["port"] == 6677
     assert systor["bind"] == "0.0.0.0"
     assert systor["open_url"] == "http://localhost:6677"
+
+
+def test_docker_host_network_ignores_stale_port_bindings(monkeypatch):
+    mock_client = MagicMock()
+    c = MagicMock()
+    c.id = "dc7332bb19454f56e9da4fb209ab9e7a07c0b65ebc602799ffa635cf9b9976c6"
+    c.name = "linuxserver-qbittorrent-app-1"
+    c.status = "running"
+    c.image = MagicMock(tags=["linuxserver/qbittorrent:latest"])
+    c.labels = {}
+    c.attrs = {
+        "Created": "2026-11-14T00:00:00Z",
+        "Config": {"Image": "linuxserver/qbittorrent:latest"},
+        "State": {"Status": "running", "Pid": 6065},
+        "HostConfig": {
+            "NetworkMode": "host",
+            "PortBindings": {"8080/tcp": [{"HostIp": "", "HostPort": "8080"}]},
+        },
+        "NetworkSettings": {"Ports": {}},
+    }
+    mock_client.containers.list.return_value = [c]
+    monkeypatch.setattr(docker_src, "get_docker_client", lambda force_retry=False: mock_client)
+    monkeypatch.setattr(docker_src, "_docker_available", True)
+
+    results = docker_src.discover_docker_containers()
+    assert len(results) == 1
+    assert results[0]["port"] == 0
+    assert results[0]["network_mode"] == "host"
