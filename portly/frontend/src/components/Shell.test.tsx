@@ -330,9 +330,15 @@ describe('Portly v2 App Shell components', () => {
       fireEvent.click(searchBtn);
       expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
 
-      // Theme icons differ across all 4 themes
-      const getThemeIconMarkup = () =>
-        screen.getByRole('button', { name: /theme/i }).querySelector('svg')?.innerHTML;
+      // Theme icons inside More actions menu differ across all 4 themes
+      const getThemeIconMarkup = () => {
+        const more = screen.getByRole('button', { name: /more actions/i });
+        fireEvent.click(more);
+        const item = screen.getByRole('menuitem', { name: /theme/i });
+        const html = item.querySelector('svg')?.innerHTML;
+        fireEvent.click(more);
+        return html;
+      };
 
       const darkMarkup = getThemeIconMarkup();
       rerender(
@@ -367,9 +373,10 @@ describe('Portly v2 App Shell components', () => {
 
       expect(new Set([darkMarkup, lightMarkup, oledMarkup, systemMarkup]).size).toBe(4);
 
-      // Scan button has spinning class when scanning
-      const scanBtn = screen.getByRole('button', { name: /scan/i });
-      expect(scanBtn.querySelector('svg.spin')).not.toBeNull();
+      // Scan menuitem has spinning class when scanning
+      fireEvent.click(screen.getByRole('button', { name: /more actions/i }));
+      const scanItem = screen.getByRole('menuitem', { name: /scanning|rescan/i });
+      expect(scanItem.querySelector('svg.spin')).not.toBeNull();
 
       // Add App visible for admin
       const addBtn = screen.getByRole('button', { name: /add app/i });
@@ -395,10 +402,11 @@ describe('Portly v2 App Shell components', () => {
       );
 
       expect(screen.queryByRole('button', { name: /add app/i })).toBeNull();
-      expect(screen.queryByRole('button', { name: /scan/i })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /more actions/i }));
+      expect(screen.queryByRole('menuitem', { name: /rescan|scan/i })).toBeNull();
     });
 
-    it('renders cleanly without TelemetryProvider and uses ARIA menuitem/separator roles in Export dropdown', () => {
+    it('renders cleanly without TelemetryProvider and uses ARIA menuitem/separator roles in More actions dropdown', () => {
       render(
         <ToastProvider>
           <TopBar
@@ -416,10 +424,10 @@ describe('Portly v2 App Shell components', () => {
       const ribbon = screen.getByRole('button', { name: /system hardware/i });
       expect(ribbon.textContent).toContain('14%');
 
-      fireEvent.click(screen.getByRole('button', { name: /export or restore backup/i }));
+      fireEvent.click(screen.getByRole('button', { name: /more actions/i }));
       const menu = screen.getByRole('menu');
       expect(menu).toBeTruthy();
-      expect(screen.getAllByRole('menuitem')).toHaveLength(4);
+      expect(screen.getAllByRole('menuitem').length).toBeGreaterThanOrEqual(4);
       expect(screen.getByRole('separator')).toBeTruthy();
     });
   });

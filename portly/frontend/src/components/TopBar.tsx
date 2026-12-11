@@ -1,7 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { api } from '../api';
+import { useBreakpoint } from '../hooks/useBreakpoint';
 import { useOptionalTelemetry } from '../state/TelemetryContext';
 import type { StatsData } from '../types';
+import { BrandMark } from './BrandMark';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Dropdown } from './Dropdown';
 import { Icon } from './Icon';
@@ -104,6 +106,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenMobileMenu,
   scanning: controlledScanning,
 }) => {
+  const bp = useBreakpoint();
+  const isPhone = bp === 'phone';
   const telemetry = useOptionalTelemetry();
   const stats = telemetry?.stats ?? propStats ?? null;
   const streamLastScanTime = telemetry?.lastScanTime ?? 0;
@@ -175,11 +179,50 @@ export const TopBar: React.FC<TopBarProps> = ({
   const diskVal = formatMetricPercent(stats?.disk?.percent, stats?.disk?.value);
   const upVal = stats?.listening?.value ?? '—';
 
+  if (isPhone) {
+    return (
+      <header className="app-topbar app-topbar--phone">
+        <div className="topbar-left">
+          <span className="sidebar-brand-mark" aria-hidden="true">
+            <BrandMark size={18} />
+          </span>
+          <h1 className="topbar-title">{title}</h1>
+        </div>
+
+        <div className="topbar-right">
+          <button
+            type="button"
+            className="btn-icon"
+            aria-label="Search"
+            title="Search services, ports, commands"
+            onClick={onOpenCommandPalette}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className={`btn-icon${isScanning ? ' is-loading' : ''}`}
+            aria-label={isScanning ? 'Scanning services' : 'Refresh services'}
+            title="Rescan sockets and Docker containers"
+            disabled={readOnly || isScanning}
+            onClick={handleScan}
+          >
+            <Icon name="refresh" size={16} className={isScanning ? 'spin' : undefined} />
+          </button>
+        </div>
+      </header>
+    );
+  }
+
   return (
     <header className="app-topbar">
-      {/* Left: Mobile menu, Title & Live status */}
+      {/* Left: Title & Live status */}
       <div className="topbar-left">
-        {onOpenMobileMenu && (
+        {onOpenMobileMenu && bp !== 'desktop' && (
           <button
             type="button"
             className="topbar-menu-btn"
@@ -266,108 +309,129 @@ export const TopBar: React.FC<TopBarProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          className="btn-icon"
-          aria-label="Cycle theme"
-          title={themeTitle}
-          data-theme-icon={theme}
-          onClick={onToggleTheme}
+        <Dropdown
+          ariaLabel="More actions"
+          trigger={
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              aria-label="More actions"
+              title="Theme, rescan, kiosk, export, and account"
+            >
+              <span>⋯</span>
+            </button>
+          }
         >
-          <ThemeIcon theme={theme} />
-        </button>
-
-        {onToggleKiosk && (
-          <button
-            type="button"
-            className="btn-icon"
-            aria-label={kioskMode ? 'Exit kiosk mode' : 'Enter kiosk mode'}
-            aria-pressed={Boolean(kioskMode)}
-            title={kioskMode ? 'Exit Kiosk Mode (Shift+K)' : 'Kiosk / Wall Display Mode (Shift+K)'}
-            onClick={onToggleKiosk}
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-              <line x1="8" y1="21" x2="16" y2="21" />
-              <line x1="12" y1="17" x2="12" y2="21" />
-            </svg>
-          </button>
-        )}
-
-        {!readOnly && (
-          <button
-            type="button"
-            className={`btn-icon${isScanning ? ' is-loading' : ''}`}
-            aria-label={isScanning ? 'Scanning services' : 'Scan now'}
-            title="Rescan sockets and Docker containers"
-            disabled={isScanning}
-            onClick={handleScan}
-          >
-            <Icon name="refresh" size={15} className={isScanning ? 'spin' : undefined} />
-          </button>
-        )}
-
-        {!readOnly && (
-          <Dropdown
-            ariaLabel="Export and backup"
-            trigger={
+          {({ close }) => (
+            <>
               <button
                 type="button"
-                className="btn-icon"
-                aria-label="Export or restore backup"
-                title="Export or restore backup"
+                role="menuitem"
+                className="dropdown-item"
+                data-theme-icon={theme}
+                title={themeTitle}
+                onClick={() => {
+                  onToggleTheme();
+                  close();
+                }}
               >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 4v11M7 11l5 5 5-5M4 20h16" />
-                </svg>
+                <ThemeIcon theme={theme} />
+                <span>Theme: {theme}</span>
               </button>
-            }
-          >
-            {({ close }) => (
-              <>
-                <a
-                  href={api.exportUrl('csv')}
-                  download="portly-ports.csv"
+
+              {!readOnly && (
+                <button
+                  type="button"
                   role="menuitem"
                   className="dropdown-item"
-                  onClick={close}
+                  disabled={isScanning}
+                  onClick={() => {
+                    void handleScan();
+                    close();
+                  }}
                 >
-                  <span>CSV Table</span>
-                </a>
-                <a
-                  href={api.exportUrl('markdown')}
-                  download="portly-ports.md"
-                  role="menuitem"
-                  className="dropdown-item"
-                  onClick={close}
-                >
-                  <span>Markdown Sheet</span>
-                </a>
-                <a
-                  href={api.exportUrl('json')}
-                  download="portly-backup.json"
-                  role="menuitem"
-                  className="dropdown-item"
-                  onClick={close}
-                >
-                  <span>Full JSON Backup</span>
-                </a>
-                <div className="dropdown-divider" role="separator" />
+                  <Icon name="refresh" size={14} className={isScanning ? 'spin' : undefined} />
+                  <span>{isScanning ? 'Scanning…' : 'Rescan services'}</span>
+                </button>
+              )}
+
+              {onToggleKiosk && (
                 <button
                   type="button"
                   role="menuitem"
                   className="dropdown-item"
                   onClick={() => {
+                    onToggleKiosk();
                     close();
-                    fileInputRef.current?.click();
                   }}
                 >
-                  <span>Restore Backup</span>
+                  <span>{kioskMode ? 'Exit kiosk mode' : 'Enter kiosk mode'}</span>
                 </button>
-              </>
-            )}
-          </Dropdown>
-        )}
+              )}
+
+              {!readOnly && (
+                <>
+                  <div className="dropdown-divider" role="separator" />
+                  <a
+                    href={api.exportUrl('csv')}
+                    download="portly-ports.csv"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={close}
+                  >
+                    <span>Export CSV Table</span>
+                  </a>
+                  <a
+                    href={api.exportUrl('markdown')}
+                    download="portly-ports.md"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={close}
+                  >
+                    <span>Export Markdown Sheet</span>
+                  </a>
+                  <a
+                    href={api.exportUrl('json')}
+                    download="portly-backup.json"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={close}
+                  >
+                    <span>Export JSON Backup</span>
+                  </a>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={() => {
+                      close();
+                      fileInputRef.current?.click();
+                    }}
+                  >
+                    <span>Restore Backup</span>
+                  </button>
+                </>
+              )}
+
+              {user && onLogout && (
+                <>
+                  <div className="dropdown-divider" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dropdown-item"
+                    onClick={() => {
+                      close();
+                      onLogout();
+                    }}
+                  >
+                    <span>Sign out ({user.username})</span>
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </Dropdown>
 
         <input
           ref={fileInputRef}
@@ -377,22 +441,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="sr-only"
           aria-label="Restore backup file"
         />
-
-        {user && onLogout && (
-          <button
-            type="button"
-            className="btn-icon"
-            onClick={onLogout}
-            title={`Sign out (${user.username})`}
-            aria-label="Sign out"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-              <polyline points="16 17 21 12 16 7" />
-              <line x1="21" y1="12" x2="9" y2="12" />
-            </svg>
-          </button>
-        )}
 
         {!readOnly && (
           <button

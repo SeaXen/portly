@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import type { InspectorTab } from './components/AppCard';
+import { BottomNav } from './components/BottomNav';
 import { HomeView } from './components/HomeView';
 import { Icon } from './components/Icon';
 import { SafeModeUnlockPrompt } from './components/SafeModeUnlockPrompt';
@@ -12,6 +13,7 @@ import { useAppRoute } from './hooks/useAppRoute';
 import { useFocusTrap } from './hooks/useFocusTrap';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePortlyFilters } from './hooks/usePortlyFilters';
+import { usePullToRefresh } from './hooks/usePullToRefresh';
 import { useSafeMode } from './hooks/useSafeMode';
 import { AppsProvider, useApps } from './state/AppsContext';
 import { TelemetryProvider, useTelemetry } from './state/TelemetryContext';
@@ -117,6 +119,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
   const [kioskAutoCycle, setKioskAutoCycle] = useState(false);
   const [dockerBannerDismissed, setDockerBannerDismissed] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const pullToRefresh = usePullToRefresh(() => refresh());
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Overlays
@@ -550,7 +553,12 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
           scanning={scanning}
         />
 
-        <main className="app-page-body">
+        <main className="app-page-body" {...pullToRefresh.bind}>
+          {(pullToRefresh.refreshing || pullToRefresh.pullDistance > 16) && (
+            <div className="pull-refresh-pill" aria-live="polite">
+              {pullToRefresh.refreshing ? 'Refreshing…' : 'Pull to refresh'}
+            </div>
+          )}
           {initialLoadError && (
             <div className="attention-banner is-danger" role="alert">
               <div className="attention-banner-main">
@@ -810,6 +818,25 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
           )}
         </main>
       </div>
+
+      <BottomNav
+        activeNav={activeNav}
+        onSelectNav={handleSelectNav}
+        conflictCount={conflicts.length}
+        onOpenSettings={() => setShowCustomize(true)}
+        onOpenSystem={() => {
+          setSystemDrawerSection(undefined);
+          setShowSystemDrawer(true);
+        }}
+        onOpenUsers={() => setShowUserManagement(true)}
+        onOpenAddApp={() => {
+          setAdoptingApp(null);
+          setShowAddApp(true);
+        }}
+        onToggleTheme={handleToggleTheme}
+        onLogout={onLogout}
+        readOnly={readOnly}
+      />
 
       {/* Overlays */}
       <Suspense fallback={null}>
