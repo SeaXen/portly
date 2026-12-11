@@ -15,7 +15,7 @@ export const LAYOUTS: Record<LayoutId, LayoutMeta> = {
     id: 'a',
     label: 'App Store',
     description: 'Featured cards and calm store rows',
-    component: lazy(() => import('./PlaceholderLayout')),
+    component: lazy(() => import('./StoreLayout')),
   },
   b: {
     id: 'b',
