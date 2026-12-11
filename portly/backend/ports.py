@@ -363,27 +363,79 @@ def check_preflight_collisions(
     }
 
 
-def plan_port_change(app_id: str, new_port: int, bind: str, store: Store) -> Dict[str, Any]:
+def _docker_owned_ports(container: Any, c_port_proto: str) -> set[int]:
+    """Return host ports currently mapped on this container for target container port spec."""
+    attrs = getattr(container, "attrs", None) or {}
+    host_cfg = attrs.get("HostConfig", {}) or {}
+    port_bindings = host_cfg.get("PortBindings") or {}
+    net_ports = (attrs.get("NetworkSettings") or {}).get("Ports") or {}
+
+    candidate_specs = [c_port_proto]
+    if c_port_proto and "/" not in c_port_proto:
+        candidate_specs.append(f"{c_port_proto}/tcp")
+
+    owned: set[int] = set()
+    for mapping_source in (port_bindings, net_ports):
+        for spec in candidate_specs:
+            for entry in mapping_source.get(spec) or []:
+                try:
+                    hp = int(entry.get("HostPort", 0))
+                    if hp > 0:
+                        owned.add(hp)
+                except (ValueError, TypeError):
+                    pass
+    return owned
+
+
+def plan_port_change(
+    app_id: str,
+    new_port: int,
+    bind: str,
+    store: Store,
+    current_port: Optional[int] = None,
+) -> Dict[str, Any]:
     """
     Creates a dry-run plan for changing an app's port.
     Returns details of actions that will be performed matching the exact non-destructive recreate procedure.
     """
-    avail = check_port_availability(new_port, bind, store=store)
-    if not avail["free"]:
+    if new_port < 1 or new_port > 65535:
         return {
             "valid": False,
-            "error": f"Port {new_port} is not free: {avail['used_by']}",
+            "error": f"Port {new_port} is not free: Invalid port number (must be 1-65535)",
+            "plan": None,
+        }
+    valid_bind, _, _ = _normalize_and_validate_bind(bind)
+    if not valid_bind:
+        return {
+            "valid": False,
+            "error": f"Port {new_port} is not free: Invalid bind IP address '{bind}': address cannot be bound",
             "plan": None,
         }
 
-    if app_id.startswith("docker:"):
-        client = get_docker_client()
-        if not client:
-            return {"valid": False, "error": "Docker is not available.", "plan": None}
+    def _require_port_free(proto: str = "tcp") -> Optional[Dict[str, Any]]:
+        avail = check_port_availability(new_port, bind, proto=proto, store=store)
+        if not avail["free"]:
+            return {
+                "valid": False,
+                "error": f"Port {new_port} is not free: {avail['used_by']}",
+                "plan": None,
+            }
+        return None
 
+    if app_id.startswith("docker:"):
         parts = app_id.split(":")
         container_name = parts[1] if len(parts) > 1 else ""
         c_port_proto = parts[2] if len(parts) > 2 else ""
+        proto = c_port_proto.split("/")[1].lower() if "/" in c_port_proto else "tcp"
+
+        client = get_docker_client()
+        if not client:
+            if not (current_port is not None and new_port == current_port):
+                busy = _require_port_free(proto)
+                if busy:
+                    return busy
+            return {"valid": False, "error": "Docker is not available.", "plan": None}
+
         if c_port_proto.split("/")[0] in ("0", ""):
             return {
                 "valid": False,
@@ -403,6 +455,15 @@ def plan_port_change(app_id: str, new_port: int, bind: str, store: Store) -> Dic
                 "error": f"Container '{container.name}' uses host networking mode. Port mappings are managed on the host directly and cannot be remapped in Docker.",
                 "plan": None
             }
+
+        owned_ports = _docker_owned_ports(container, c_port_proto)
+        is_own_port = (new_port in owned_ports) or (
+            not owned_ports and current_port is not None and new_port == current_port
+        )
+        if not is_own_port:
+            busy = _require_port_free(proto)
+            if busy:
+                return busy
 
         plan = {
             "type": "docker",
@@ -425,7 +486,15 @@ def plan_port_change(app_id: str, new_port: int, bind: str, store: Store) -> Dic
         return {"valid": True, "error": "", "plan": plan}
 
     elif app_id.startswith("custom:"):
-        custom_app = store.get_custom_app(app_id.replace("custom:", ""))
+        custom_app = store.get_custom_app(app_id.replace("custom:", "", 1))
+        own_port = custom_app.get("port") if custom_app else None
+        is_own_port = (own_port is not None and int(own_port) == new_port) or (
+            own_port is None and current_port is not None and new_port == current_port
+        )
+        if not is_own_port:
+            busy = _require_port_free()
+            if busy:
+                return busy
         if not custom_app:
             return {"valid": False, "error": "Custom app not found.", "plan": None}
 

@@ -61,6 +61,105 @@ def _config_extras(config: Dict[str, Any]) -> Dict[str, Any]:
     return extras
 
 
+def _apply_network_mode(
+    run_kwargs: Dict[str, Any],
+    host_config: Dict[str, Any],
+    explicit_mode: Optional[str] = None,
+) -> Optional[str]:
+    """Copy NetworkMode onto run_kwargs when set to a non-default mode."""
+    net_mode = explicit_mode or host_config.get("NetworkMode")
+    if isinstance(net_mode, str) and net_mode and net_mode != "default":
+        run_kwargs["network_mode"] = net_mode
+        return net_mode
+    return net_mode if isinstance(net_mode, str) else None
+
+
+def _attach_container_networks(
+    client: Any,
+    new_container: Any,
+    networks: Dict[str, Any],
+    net_mode: Optional[str],
+    old_container_id: Any = "",
+    container_name: str = "",
+) -> None:
+    """Attach secondary networks and preserve Compose/custom network aliases cleanly."""
+    if not networks:
+        return
+    if net_mode in ("none", "host") or (isinstance(net_mode, str) and net_mode.startswith("container:")):
+        return
+
+    short_id = old_container_id[:12] if isinstance(old_container_id, str) else ""
+    primary_net = net_mode if (net_mode and net_mode != "default") else "bridge"
+
+    for net_name, net_cfg in networks.items():
+        if not net_name or net_name in ("none", "host"):
+            continue
+        raw_aliases = (net_cfg or {}).get("Aliases") or [] if isinstance(net_cfg, dict) else []
+        aliases = [
+            a for a in raw_aliases
+            if isinstance(a, str) and a and a != short_id and a != container_name
+        ]
+        if net_name == primary_net:
+            if not aliases or net_name == "bridge":
+                continue
+            net = client.networks.get(net_name)
+            try:
+                net.disconnect(new_container)
+            except Exception:
+                pass
+            try:
+                net.connect(new_container, aliases=aliases)
+            except Exception as net_err:
+                raise RuntimeError(f"Failed to configure aliases on network '{net_name}': {net_err}") from net_err
+        else:
+            net = client.networks.get(net_name)
+            try:
+                net.connect(new_container, aliases=aliases)
+            except Exception as net_err:
+                if "already exists" not in str(net_err).lower():
+                    raise RuntimeError(f"Failed to attach container to network '{net_name}': {net_err}") from net_err
+
+
+def _verify_container_running(new_container: Any, failure_message: str, check_health: bool = False) -> None:
+    """Wait briefly, reload container state, and raise if it exited or failed health check."""
+    time.sleep(1.0)
+    if hasattr(new_container, "reload"):
+        new_container.reload()
+    attrs = getattr(new_container, "attrs", None)
+    state = attrs.get("State", {}) if isinstance(attrs, dict) else {}
+    if state:
+        running = state.get("Running")
+        if running is False or (running is None and state.get("Status") in ("exited", "dead", "created")):
+            raise RuntimeError(f"{failure_message} (exit code: {state.get('ExitCode')})")
+        if check_health and (state.get("Health") or {}).get("Status") == "unhealthy":
+            raise RuntimeError(f"{failure_message} (unhealthy)")
+
+
+def _cleanup_and_restore_backup(
+    client: Any,
+    backup_container: Any,
+    new_container: Any,
+    container_name: str,
+) -> bool:
+    """Remove failed replacement container and rename/start the preserved backup."""
+    try:
+        if new_container is not None:
+            new_container.remove(force=True)
+        else:
+            created_c = client.containers.get(container_name)
+            if created_c is not backup_container:
+                created_c.remove(force=True)
+    except Exception:
+        pass
+    try:
+        backup_container.rename(container_name)
+        backup_container.start()
+        return True
+    except Exception as rb_err:
+        logger.error(f"Critical: failed to restore original container {container_name}: {rb_err}")
+        return False
+
+
 def _binds_with_mounts(host_config: Dict[str, Any], attrs: Dict[str, Any]) -> List[str]:
     """HostConfig.Binds plus Mounts entries missing from it: --mount volumes do
     not appear in Binds, and dropping them on recreate loses data."""
@@ -262,22 +361,21 @@ def apply_image_update(container_name: str, store: Store, actor: str = "system")
     # silently recreate the container without them.
     run_kwargs.update(_host_config_extras(host_config))
     run_kwargs.update(_config_extras(config))
-    net_mode = host_config.get("NetworkMode")
-    if net_mode and net_mode not in ("default", "bridge"):
-        run_kwargs["network_mode"] = net_mode
+    net_mode = _apply_network_mode(run_kwargs, host_config)
 
+    new_container = None
     try:
         new_container = client.containers.run(**run_kwargs)
-        for net_name, net_cfg in networks.items():
-            try:
-                client.networks.get(net_name).connect(new_container, aliases=(net_cfg or {}).get("Aliases") or [])
-            except Exception:
-                pass
+        _attach_container_networks(
+            client,
+            new_container,
+            networks,
+            net_mode,
+            old_container_id=getattr(container, "id", ""),
+            container_name=container_name,
+        )
 
-        time.sleep(1.0)
-        new_container.reload()
-        if not new_container.attrs.get("State", {}).get("Running"):
-            raise RuntimeError("New container failed to stay running after update.")
+        _verify_container_running(new_container, "New container failed to remain running after update.")
 
         # Cleanup backup
         try:
@@ -288,19 +386,7 @@ def apply_image_update(container_name: str, store: Store, actor: str = "system")
         store.log_event("container_update", f"Updated container '{container_name}' to latest image", app_id=f"docker:{container_name}", actor=actor)
         return {"status": "updated", "container": container_name, "image": image_tag}
     except Exception as e:
-        try:
-            # Clean up new container if created
-            failed_c = client.containers.get(container_name)
-            failed_c.remove(force=True)
-        except Exception:
-            pass
-        restored = True
-        try:
-            container.rename(container_name)
-            container.start()
-        except Exception as rb_err:
-            restored = False
-            logger.error(f"Failed to restore original container after update failure: {rb_err}")
+        restored = _cleanup_and_restore_backup(client, container, new_container, container_name)
         suffix = "Original container restored." if restored else "Automatic restore FAILED - inspect container state manually."
         raise RuntimeError(f"Update failed: {e}. {suffix}")
 
@@ -370,6 +456,7 @@ def apply_port_change_docker(container_name: str, new_port: int, target_c_port: 
         "pid_mode": host_config.get("PidMode"),
         "security_opt": host_config.get("SecurityOpt"),
         "log_config": host_config.get("LogConfig"),
+        "network_mode": host_config.get("NetworkMode"),
         "host_config_raw": host_config,
         "config_raw": config,
         "networks_raw": networks,
@@ -403,29 +490,31 @@ def apply_port_change_docker(container_name: str, new_port: int, target_c_port: 
         run_kwargs["working_dir"] = working_dir
     run_kwargs.update(_host_config_extras(host_config))
     run_kwargs.update(_config_extras(config))
+    net_mode = _apply_network_mode(run_kwargs, host_config)
 
     # Non-destructive recreation: rename original container first
     backup_name = f"{container_name}_portly_bak_{int(time.time())}"
     container.stop(timeout=10)
     container.rename(backup_name)
 
+    new_container = None
     try:
         new_container = client.containers.run(**run_kwargs)
-        for net_name, net_cfg in networks.items():
-            try:
-                client.networks.get(net_name).connect(new_container, aliases=(net_cfg or {}).get("Aliases") or [])
-            except Exception:
-                pass
+        _attach_container_networks(
+            client,
+            new_container,
+            networks,
+            net_mode,
+            old_container_id=getattr(container, "id", ""),
+            container_name=container_name,
+        )
 
         # Post-start verification: check container is running and not immediately exiting
-        time.sleep(1.0)
-        if hasattr(new_container, "reload"):
-            new_container.reload()
-        state = getattr(new_container, "attrs", {}).get("State", {})
-        if state and not state.get("Running", True):
-            raise RuntimeError(f"Container failed to remain running on port {new_port} (exit code: {state.get('ExitCode')})")
-        if state.get("Health", {}).get("Status") == "unhealthy":
-            raise RuntimeError(f"Container reported unhealthy after port change to {new_port}")
+        _verify_container_running(
+            new_container,
+            f"Container failed to remain running on port {new_port}",
+            check_health=True,
+        )
 
         # Remove temporary backup container only after verification succeeds
         try:
@@ -433,21 +522,7 @@ def apply_port_change_docker(container_name: str, new_port: int, target_c_port: 
         except Exception as rm_err:
             logger.warning(f"Could not remove temporary backup container {backup_name}: {rm_err}")
     except Exception as run_err:
-        # 1. Clean up created container first to prevent name conflict on rename
-        try:
-            created_c = client.containers.get(container_name)
-            created_c.remove(force=True)
-        except Exception:
-            pass
-
-        # 2. Revert rename and restart original container
-        restored = True
-        try:
-            container.rename(container_name)
-            container.start()
-        except Exception as rb_err:
-            restored = False
-            logger.error(f"Critical: failed to restore original container {container_name}: {rb_err}")
+        restored = _cleanup_and_restore_backup(client, container, new_container, container_name)
         suffix = "Original container was preserved and restored." if restored else "Automatic restore FAILED - inspect container state manually."
         raise RuntimeError(f"Failed to apply port change: {run_err}. {suffix}")
 
@@ -506,6 +581,7 @@ def apply_multi_port_change_docker(container_name: str, mappings: List[Dict[str,
         "devices": host_config.get("Devices"),
         "dns": host_config.get("Dns"),
         "extra_hosts": host_config.get("ExtraHosts"),
+        "network_mode": host_config.get("NetworkMode"),
         "host_config_raw": host_config,
         "config_raw": config,
         "networks_raw": networks,
@@ -544,43 +620,32 @@ def apply_multi_port_change_docker(container_name: str, mappings: List[Dict[str,
         run_kwargs["extra_hosts"] = host_config.get("ExtraHosts")
     run_kwargs.update(_host_config_extras(host_config))
     run_kwargs.update(_config_extras(config))
+    net_mode = _apply_network_mode(run_kwargs, host_config)
 
     backup_name = f"{container_name}_portly_bak_{int(time.time())}"
     container.stop(timeout=10)
     container.rename(backup_name)
 
+    new_container = None
     try:
         new_container = client.containers.run(**run_kwargs)
-        for net_name, net_cfg in networks.items():
-            try:
-                client.networks.get(net_name).connect(new_container, aliases=(net_cfg or {}).get("Aliases") or [])
-            except Exception:
-                pass
+        _attach_container_networks(
+            client,
+            new_container,
+            networks,
+            net_mode,
+            old_container_id=getattr(container, "id", ""),
+            container_name=container_name,
+        )
 
-        time.sleep(1.0)
-        if hasattr(new_container, "reload"):
-            new_container.reload()
-        state = getattr(new_container, "attrs", {}).get("State", {})
-        if state and not state.get("Running", True):
-            raise RuntimeError("Container failed to remain running after multi-port change.")
+        _verify_container_running(new_container, "Container failed to remain running after multi-port change.")
 
         try:
             container.remove(v=False)
         except Exception as rm_err:
             logger.warning(f"Could not remove backup container {backup_name}: {rm_err}")
     except Exception as run_err:
-        try:
-            created_c = client.containers.get(container_name)
-            created_c.remove(force=True)
-        except Exception:
-            pass
-        restored = True
-        try:
-            container.rename(container_name)
-            container.start()
-        except Exception as rb_err:
-            restored = False
-            logger.error(f"Failed to restore original container: {rb_err}")
+        restored = _cleanup_and_restore_backup(client, container, new_container, container_name)
         suffix = "Original container restored." if restored else "Automatic restore FAILED - inspect container state manually."
         raise RuntimeError(f"Multi-port change failed: {run_err}. {suffix}")
 
@@ -591,16 +656,24 @@ def apply_multi_port_change_docker(container_name: str, mappings: List[Dict[str,
 def rollback_port_change_docker(app_id: str, store: Store, actor: str = "system") -> Dict[str, Any]:
     """Restores previous port mapping from snapshot non-destructively."""
     _check_safe_mode(store)
-    snap = store.get_port_snapshot(app_id)
-    snap_key = app_id
-    if not snap:
-        # Multi-port changes snapshot under docker:<name>:multi.
-        parts_id = app_id.split(":")
-        if len(parts_id) >= 2 and parts_id[0] == "docker":
-            snap_key = f"docker:{parts_id[1]}:multi"
-            snap = store.get_port_snapshot(snap_key)
-    if not snap:
+    parts_id = app_id.split(":")
+    candidate_keys = [app_id]
+    if len(parts_id) >= 2 and parts_id[0] == "docker" and parts_id[1]:
+        multi_key = f"docker:{parts_id[1]}:multi"
+        if multi_key not in candidate_keys:
+            candidate_keys.append(multi_key)
+
+    candidates = []
+    for key in candidate_keys:
+        candidate = store.get_port_snapshot(key)
+        if candidate:
+            candidates.append((key, candidate))
+
+    if not candidates:
         raise ValueError("No rollback snapshot found for this app.")
+
+    candidates.sort(key=lambda item: float(item[1].get("created_at") or 0), reverse=True)
+    snap_key, snap = candidates[0]
 
     client = get_docker_client()
     if not client:
@@ -658,32 +731,31 @@ def rollback_port_change_docker(app_id: str, store: Store, actor: str = "system"
         run_kwargs.update(_host_config_extras(cfg["host_config_raw"]))
     if cfg.get("config_raw"):
         run_kwargs.update(_config_extras(cfg["config_raw"]))
+    net_mode = _apply_network_mode(
+        run_kwargs,
+        cfg.get("host_config_raw") or {},
+        explicit_mode=cfg.get("network_mode"),
+    )
 
+    new_c = None
     try:
         new_c = client.containers.run(**run_kwargs)
         nets_raw = cfg.get("networks_raw") or {n: {} for n in cfg.get("networks", [])}
-        for net_name, net_cfg in nets_raw.items():
-            try:
-                client.networks.get(net_name).connect(new_c, aliases=(net_cfg or {}).get("Aliases") or [])
-            except Exception:
-                pass
+        _attach_container_networks(
+            client,
+            new_c,
+            nets_raw,
+            net_mode,
+            old_container_id=getattr(container, "id", ""),
+            container_name=container_name,
+        )
+        _verify_container_running(new_c, "Container failed to remain running after rollback.")
         try:
             container.remove(v=False)
         except Exception:
             pass
     except Exception as run_err:
-        try:
-            created_c = client.containers.get(container_name)
-            created_c.remove(force=True)
-        except Exception:
-            pass
-        restored = True
-        try:
-            container.rename(container_name)
-            container.start()
-        except Exception as rb_err:
-            restored = False
-            logger.error(f"Failed to restore original container after rollback failure: {rb_err}")
+        restored = _cleanup_and_restore_backup(client, container, new_c, container_name)
         suffix = "Container restored to pre-rollback state." if restored else "Automatic restore FAILED - inspect container state manually."
         raise RuntimeError(f"Rollback failed: {run_err}. {suffix}")
 

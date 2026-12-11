@@ -1521,8 +1521,12 @@ async def change_port_endpoint(
         except Exception as e:
             raise HTTPException(status_code=500, detail={"code": "APPLY_FAILED", "message": str(e)})
     elif plan["type"] == "custom":
-        clean_id = app_id.replace("custom:", "")
+        clean_id = app_id[len("custom:"):] if app_id.startswith("custom:") else app_id
         existing = store.get_custom_app(clean_id) or {}
+        old_name = existing.get("name") or plan["name"]
+        old_host = existing.get("host") or "localhost"
+        old_port = existing.get("port")
+        new_host = (data.bind or "").strip() or old_host
         kwargs = {
             "health_path": existing.get("health_path", "/health"),
             "health_interval": existing.get("health_interval", 30),
@@ -1538,8 +1542,8 @@ async def change_port_endpoint(
         }
         store.upsert_custom_app(
             clean_id,
-            existing.get("name") or plan["name"],
-            existing.get("host") or "localhost",
+            old_name,
+            new_host,
             data.host_port,
             **kwargs
         )
@@ -1547,9 +1551,17 @@ async def change_port_endpoint(
             try:
                 await asyncio.to_thread(process_actions.restart_custom_app, app_id, store, actor=user.get("username", "admin"))
             except Exception as e:
-                raise HTTPException(status_code=500, detail={"code": "RESTART_FAILED", "message": f"Port saved, but restart failed: {e}"})
+                if existing and old_port is not None:
+                    try:
+                        store.upsert_custom_app(clean_id, old_name, old_host, old_port, **kwargs)
+                    except Exception as rb_err:
+                        logger.error(f"Failed to roll back custom app {clean_id} port/bind after restart failure: {rb_err}")
+                raise HTTPException(
+                    status_code=500,
+                    detail={"code": "RESTART_FAILED", "message": f"Restart failed, port change rolled back: {e}"},
+                )
         await refresh_discovery()
-        return {"status": "updated", "new_port": data.host_port}
+        return {"status": "updated", "new_port": data.host_port, "bind": new_host}
     else:
         raise HTTPException(status_code=400, detail={"code": "NOT_SUPPORTED", "message": "Unsupported app type for port change"})
 
