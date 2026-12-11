@@ -1,15 +1,11 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import type { InspectorTab } from './components/AppCard';
-import { BulkActionBar } from './components/BulkActionBar';
-import { CommandPalette } from './components/CommandPalette';
 import { HomeView } from './components/HomeView';
 import { Icon } from './components/Icon';
-import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { SafeModeUnlockPrompt } from './components/SafeModeUnlockPrompt';
-import { ServicesToolbar, type SavedViewPayload } from './components/ServicesToolbar';
+import type { SavedViewPayload } from './components/ServicesToolbar';
 import { Sidebar } from './components/Sidebar';
-import { TableView } from './components/TableView';
 import { useToast } from './components/Toast';
 import { TopBar } from './components/TopBar';
 import { useFocusTrap } from './hooks/useFocusTrap';
@@ -21,6 +17,15 @@ import { TelemetryProvider, useTelemetry } from './state/TelemetryContext';
 import type { AppItem, Category } from './types';
 
 const AddAppModal = lazy(() => import('./components/AddAppModal').then((m) => ({ default: m.AddAppModal })));
+const BulkActionBar = lazy(() => import('./components/BulkActionBar').then((m) => ({ default: m.BulkActionBar })));
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const KeyboardShortcutsModal = lazy(() =>
+  import('./components/KeyboardShortcutsModal').then((m) => ({ default: m.KeyboardShortcutsModal })),
+);
+const ServicesToolbar = lazy(() =>
+  import('./components/ServicesToolbar').then((m) => ({ default: m.ServicesToolbar })),
+);
+const TableView = lazy(() => import('./components/TableView').then((m) => ({ default: m.TableView })));
 const AppDetailDrawer = lazy(() =>
   import('./components/inspector/AppDetailDrawer').then((m) => ({ default: m.AppDetailDrawer })),
 );
@@ -545,6 +550,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
 
           {activeNav === 'services' && (
             <div className="services-view">
+              <Suspense fallback={null}>
               <ServicesToolbar
                 viewType={filters.viewType}
                 onChangeViewType={filters.setViewType}
@@ -597,6 +603,7 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
                 onRestart={() => void handleBulkAction('restart')}
                 onClear={() => setSelectedIds([])}
               />
+              </Suspense>
 
               <Suspense fallback={<div className="empty-state"><div className="empty-state-desc">Loading view…</div></div>}>
                 {filters.viewType === 'table' && (
@@ -807,29 +814,35 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
         )}
       </Suspense>
 
-      <CommandPalette
-        isOpen={showCommandPalette}
-        onClose={() => setShowCommandPalette(false)}
-        apps={apps}
-        onSelectApp={(a) => handleOpenDetail(a, 'overview')}
-        onTriggerScan={() => void handleTriggerScan()}
-        onSwitchView={(vt) => {
-          setActiveNav('services');
-          filters.setViewType(vt);
-        }}
-        onOpenAddApp={() => {
-          setAdoptingApp(null);
-          setShowAddApp(true);
-        }}
-        onToggleSafeMode={() => void safeModeHook.toggleSafeMode(!safeModeHook.safeMode)}
-        safeMode={safeModeHook.safeMode}
-        readOnly={readOnly}
-      />
+      <Suspense fallback={null}>
+        {showCommandPalette && (
+          <CommandPalette
+            isOpen={showCommandPalette}
+            onClose={() => setShowCommandPalette(false)}
+            apps={apps}
+            onSelectApp={(a) => handleOpenDetail(a, 'overview')}
+            onTriggerScan={() => void handleTriggerScan()}
+            onSwitchView={(vt) => {
+              setActiveNav('services');
+              filters.setViewType(vt);
+            }}
+            onOpenAddApp={() => {
+              setAdoptingApp(null);
+              setShowAddApp(true);
+            }}
+            onToggleSafeMode={() => void safeModeHook.toggleSafeMode(!safeModeHook.safeMode)}
+            safeMode={safeModeHook.safeMode}
+            readOnly={readOnly}
+          />
+        )}
 
-      <KeyboardShortcutsModal
-        isOpen={showShortcutsModal}
-        onClose={() => setShowShortcutsModal(false)}
-      />
+        {showShortcutsModal && (
+          <KeyboardShortcutsModal
+            isOpen={showShortcutsModal}
+            onClose={() => setShowShortcutsModal(false)}
+          />
+        )}
+      </Suspense>
 
       <SafeModeUnlockPrompt
         pendingAction={safeModeHook.pendingAction}
