@@ -118,6 +118,9 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
   );
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookFeedback, setWebhookFeedback] = useState<string | null>(null);
+  const [extraSysPorts, setExtraSysPorts] = useState('');
+  const [dataFeedback, setDataFeedback] = useState<string | null>(null);
+  const { success } = useToast();
 
   useEffect(() => {
     api
@@ -129,9 +132,54 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
         if (s.webhook_url) setWebhookUrl(s.webhook_url);
         if (s.webhook_type) setWebhookType(s.webhook_type);
         if (s.webhook_events) setWebhookEvents(s.webhook_events);
+        if (s.system_ports_extra !== undefined) setExtraSysPorts(s.system_ports_extra);
       })
       .catch(() => {});
   }, []);
+
+  const handleSaveExtraSystemPorts = async () => {
+    if (readOnly) return;
+    try {
+      await api.updateSettings({ system_ports_extra: extraSysPorts.trim() });
+      success('Extra system ports updated.');
+    } catch (e: any) {
+      error(`Failed to update system ports: ${e.message}`);
+    }
+  };
+
+  const handleExportJson = async () => {
+    try {
+      const res = await fetch(api.exportUrl('json'), { credentials: 'include' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'portly-backup.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      setDataFeedback('Configuration backup exported.');
+    } catch (e: any) {
+      error(`Export failed: ${e.message}`);
+    }
+  };
+
+  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || readOnly) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await api.importBackup(parsed);
+      setDataFeedback('Configuration imported successfully.');
+      success('Configuration imported.');
+      onRulesUpdated();
+    } catch (err: any) {
+      error(`Import failed: ${err?.message || 'Invalid JSON'}`);
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   const handleSaveWebhook = async () => {
     if (readOnly) return;
@@ -225,6 +273,9 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
 
         <div className="drawer-body">
           {/* Appearance: Layout, Theme, Accent, System Ports */}
+          <h3 className="inspector-section-title" style={{ marginBottom: 'var(--space-2)' }}>
+            Appearance
+          </h3>
           <AppearanceSettings
             layout={layout}
             theme={theme}
@@ -285,6 +336,34 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
 
           {/* Layout & Navigation Defaults */}
           <div className="customize-section">
+            <h3 className="inspector-section-title" style={{ marginBottom: 'var(--space-2)' }}>
+              Discovery
+            </h3>
+            <div className="field-group" style={{ marginBottom: 'var(--space-3)' }}>
+              <label htmlFor="custom-extra-sysports" className="field-label">
+                Extra System Ports (comma-separated)
+              </label>
+              <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                <input
+                  id="custom-extra-sysports"
+                  type="text"
+                  className="input mono"
+                  value={extraSysPorts}
+                  disabled={readOnly}
+                  placeholder="e.g. 2222, 3306"
+                  onChange={(e) => setExtraSysPorts(e.target.value)}
+                />
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => void handleSaveExtraSystemPorts()}
+                  >
+                    Save
+                  </button>
+                )}
+              </div>
+            </div>
             {onChangeDefaultNav && (
               <div className="field-group" style={{ marginBottom: 'var(--space-3)' }}>
                 <label htmlFor="custom-default-nav" className="field-label">
@@ -544,8 +623,21 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
             )}
           </div>
 
+          {/* Safety */}
+          <div className="customize-section">
+            <h3 className="inspector-section-title" style={{ marginBottom: 'var(--space-2)' }}>
+              Safety
+            </h3>
+            <p className="field-hint">
+              Safe Mode is managed from the sidebar footer and automatically re-locks temporary unlocks after 5 minutes.
+            </p>
+          </div>
+
           {/* Webhooks & Alerts */}
           <div className="customize-section">
+            <h3 className="inspector-section-title" style={{ marginBottom: 'var(--space-2)' }}>
+              Notifications
+            </h3>
             <div className="inspector-section-header">
               <div className="inspector-section-title">Webhooks &amp; Alerting</div>
               <label
@@ -636,6 +728,37 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
                     Save Alerts
                   </button>
                 </div>
+              )}
+            </div>
+          </div>
+          {/* Data */}
+          <div className="customize-section">
+            <h3 className="inspector-section-title" style={{ marginBottom: 'var(--space-2)' }}>
+              Data
+            </h3>
+            <p className="field-hint" style={{ marginBottom: 'var(--space-2)' }}>
+              Export or restore settings, layout, themes, categories, and rules as JSON.
+            </p>
+            {dataFeedback && <div className="inspector-banner is-info" style={{ marginBottom: 'var(--space-2)' }}>{dataFeedback}</div>}
+            <div style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={() => void handleExportJson()}
+              >
+                Export JSON
+              </button>
+              {!readOnly && (
+                <label className="btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+                  <span>Import JSON</span>
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    aria-label="Import configuration JSON"
+                    onChange={(e) => void handleImportJson(e)}
+                    style={{ display: 'none' }}
+                  />
+                </label>
               )}
             </div>
           </div>

@@ -134,7 +134,9 @@ export function SetupScreen({ onSetupSuccess }: SetupScreenProps) {
               <label htmlFor="setup-token" className="field-label">
                 Setup Token
               </label>
-              <span className="field-hint">Printed to console on server startup</span>
+              <span className="field-hint">
+                Single-use token printed to server stderr (PORTLY_SETUP_TOKEN)
+              </span>
             </div>
             <input
               id="setup-token"

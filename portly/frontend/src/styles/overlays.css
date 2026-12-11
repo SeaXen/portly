@@ -975,20 +975,44 @@
    Responsive Overlay Adjustments
    ========================================================================== */
 @media (max-width: 720px) {
+  .drawer-backdrop {
+    align-items: flex-end;
+  }
+
   .drawer-panel,
   .drawer-panel--inspector {
     width: 100vw;
+    max-height: 92dvh;
+    border-radius: 16px 16px 0 0;
   }
 
-  .inspector-metrics-grid,
-  .system-drawer-grid {
-    grid-template-columns: minmax(0, 1fr);
+  .modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
   }
 
   .modal-content,
   .modal-content--wide {
     width: 100%;
     max-height: calc(94dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    border-radius: 16px 16px 0 0;
+  }
+
+  .user-list {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .user-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .inspector-metrics-grid,
+  .system-drawer-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

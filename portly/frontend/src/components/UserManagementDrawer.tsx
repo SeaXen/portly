@@ -10,9 +10,11 @@ interface UserManagementDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   currentUser: any;
+  readOnly?: boolean;
 }
 
-export function UserManagementDrawer({ isOpen, onClose, currentUser }: UserManagementDrawerProps) {
+export function UserManagementDrawer({ isOpen, onClose, currentUser, readOnly = false }: UserManagementDrawerProps) {
+  const effectiveReadOnly = readOnly || currentUser?.role === 'viewer';
   const { success, error } = useToast();
   const containerRef = useFocusTrap<HTMLDivElement>(isOpen, onClose);
   const [activeTab, setActiveTab] = useState<'users' | 'audit'>('users');
@@ -199,6 +201,7 @@ export function UserManagementDrawer({ isOpen, onClose, currentUser }: UserManag
                               <div className="drawer-subtitle mono-num">ID: {u.id}</div>
                             </div>
 
+                            {!effectiveReadOnly && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
                               <select
                                 aria-label={`Role for ${u.username}`}
@@ -235,6 +238,7 @@ export function UserManagementDrawer({ isOpen, onClose, currentUser }: UserManag
                                 </button>
                               )}
                             </div>
+                            )}
                           </div>
                         );
                       })}
@@ -242,6 +246,7 @@ export function UserManagementDrawer({ isOpen, onClose, currentUser }: UserManag
                   )}
                 </div>
 
+                {!effectiveReadOnly && (
                 <div className="inspector-section">
                   <h3 className="inspector-section-title" style={{ marginBottom: 'var(--space-3)' }}>
                     Add New User
@@ -305,6 +310,7 @@ export function UserManagementDrawer({ isOpen, onClose, currentUser }: UserManag
                     </button>
                   </form>
                 </div>
+                )}
               </>
             ) : (
               <div className="inspector-section">

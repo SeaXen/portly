@@ -5,6 +5,47 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useToast } from './Toast';
 import { Icon } from './Icon';
 
+export interface ParsedAddTarget {
+  host: string;
+  port: number;
+  path?: string;
+  https: boolean;
+}
+
+export function parseAddTarget(input: string): ParsedAddTarget | null {
+  const s = (input || '').trim();
+  if (!s) return null;
+
+  if (/^\d+$/.test(s)) {
+    const portNum = Number(s);
+    if (portNum < 1 || portNum > 65535) return null;
+    return { host: 'localhost', port: portNum, https: false };
+  }
+
+  const hasScheme = /^https?:\/\//i.test(s);
+  if (!hasScheme && !/:\d{1,5}(?:[/?#]|$)/.test(s)) {
+    return null;
+  }
+  try {
+    const u = new URL(hasScheme ? s : `http://${s}`);
+    const portNum = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    if (!u.hostname || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      return null;
+    }
+    const res: ParsedAddTarget = {
+      host: u.hostname,
+      port: portNum,
+      https: u.protocol === 'https:',
+    };
+    if (hasScheme) {
+      res.path = u.pathname || '/';
+    }
+    return res;
+  } catch {
+    return null;
+  }
+}
+
 interface AddAppModalProps {
   onClose: () => void;
   categories: Category[];
@@ -32,6 +73,8 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
 }) => {
   const { success, error, warning } = useToast();
   const [activeTab, setActiveTab] = useState<AddModalTab>('custom');
+
+  const [quickTarget, setQuickTarget] = useState('');
 
   // Custom Form fields
   const [name, setName] = useState('');
@@ -630,6 +673,31 @@ export const AddAppModal: React.FC<AddAppModalProps> = ({
           {/* Custom App Form */}
           {activeTab === 'custom' && (
             <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="field-group">
+                <label htmlFor="quick-add-target" className="field-label">
+                  Quick Target (port, host:port, or URL)
+                </label>
+                <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                  <input
+                    id="quick-add-target"
+                    type="text"
+                    className="input mono"
+                    value={quickTarget}
+                    placeholder="8080, localhost:3000, or https://service:8443/ui"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setQuickTarget(val);
+                      const parsed = parseAddTarget(val);
+                      if (parsed) {
+                        setHost(parsed.host);
+                        setPort(parsed.port);
+                        if (parsed.path) setHealthPath(parsed.path);
+                      }
+                    }}
+                    autoComplete="off"
+                  />
+                </div>
+              </div>
               <div className="form-grid-name">
                 <div className="field-group">
                   <label htmlFor="custom-name" className="field-label">
