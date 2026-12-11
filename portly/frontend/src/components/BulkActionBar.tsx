@@ -50,8 +50,8 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
   };
 
   return (
-    <div className="floating-bulk-bar" role="region" aria-label="Bulk actions">
-      <span className="bulk-count">
+    <div className="bulk-action-bar" role="region" aria-label="Bulk actions">
+      <span className="bulk-action-bar-count">
         <strong className="mono-num">{selectedCount}</strong> selected
       </span>
 
@@ -92,7 +92,7 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
       </Dropdown>
 
       {showTagPrompt ? (
-        <form onSubmit={handleTagSubmit} className="bulk-tag-form">
+        <form onSubmit={handleTagSubmit} className="bulk-action-bar-tag-form">
           <input
             type="text"
             name="tagInput"

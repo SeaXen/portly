@@ -290,6 +290,14 @@
   font-weight: 600;
 }
 
+.saved-view-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  font: inherit;
+}
+
 /* Services Table */
 .services-table-wrap {
   width: 100%;
@@ -349,6 +357,16 @@
 }
 
 .services-table-row.is-selected {
+  background: var(--accent-soft);
+}
+
+.services-table-row.is-dragging {
+  opacity: 0.55;
+}
+
+.services-table-row.is-drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
   background: var(--accent-soft);
 }
 
@@ -455,6 +473,27 @@
 
 .service-list-row:hover {
   background: var(--hover-fill);
+}
+
+.services-list.is-comfy .service-list-row {
+  padding: 14px 16px;
+  contain-intrinsic-size: auto 56px;
+}
+
+.is-pinned {
+  color: var(--warning);
+}
+
+.bulk-action-bar-count {
+  font-size: var(--text-meta);
+  color: var(--text);
+  margin-right: 4px;
+}
+
+.bulk-action-bar-tag-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* Services Board View */

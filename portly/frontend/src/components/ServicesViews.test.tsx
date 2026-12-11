@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { TelemetryProvider } from '../state/TelemetryContext';
 import { TableView } from './TableView';
+import { GridView } from './GridView';
+import { ListView } from './ListView';
 import { BoardView } from './BoardView';
 import { BulkActionBar } from './BulkActionBar';
 import { SavedViewTabs } from './SavedViewTabs';
@@ -92,24 +94,20 @@ describe('ServicesViews', () => {
         />,
       );
 
-      // 1-click Open launch link
       const openLinks = screen.getAllByRole('link', { name: /Open/i });
       expect(openLinks[0].getAttribute('href')).toBe('http://localhost:3000');
       expect(openLinks[0].getAttribute('target')).toBe('_blank');
       expect(openLinks[0].getAttribute('rel')).toContain('noopener');
 
-      // Pin / Unpin button
       fireEvent.click(screen.getByRole('button', { name: 'Pin Grafana' }));
       expect(onTogglePin).toHaveBeenCalledWith(app1);
 
       fireEvent.click(screen.getByRole('button', { name: 'Unpin Gitea' }));
       expect(onTogglePin).toHaveBeenCalledWith(app2);
 
-      // Logs button calls onOpenDetail(app, 'logs')
       fireEvent.click(screen.getByRole('button', { name: 'Logs for Grafana' }));
       expect(onOpenDetail).toHaveBeenCalledWith(app1, 'logs');
 
-      // Drag-to-reorder handle calls onReorderApps
       const dragHandle = screen.getByRole('button', { name: 'Reorder Grafana' });
       const targetRow = screen.getByText('Gitea').closest('.services-table-row')!;
       const dataTransfer = {
@@ -124,24 +122,160 @@ describe('ServicesViews', () => {
 
       expect(onReorderApps).toHaveBeenCalledWith(['app-2', 'app-1']);
     });
+
+    it('gates Pin/Unpin, reorder, and lifecycle actions when readOnly={true}, and supports inline Safe Mode unlock', () => {
+      const app = makeApp({ id: 'app-1', name: 'Grafana', status: 'up' });
+      const onUnlockAndRun = vi.fn((_label: string, fn: () => void) => fn());
+      const onStartStop = vi.fn();
+
+      const { rerender } = render(
+        <TableView
+          apps={[app]}
+          selectedIds={[]}
+          onToggleSelect={vi.fn()}
+          onSelectAll={vi.fn()}
+          categories={categories}
+          density="compact"
+          onOpenDetail={vi.fn()}
+          onTogglePin={vi.fn()}
+          onReorderApps={vi.fn()}
+          onStartStop={onStartStop}
+          onUnlockAndRun={onUnlockAndRun}
+          safeMode={true}
+          readOnly={true}
+        />,
+      );
+
+      expect(screen.queryByRole('button', { name: 'Pin Grafana' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Reorder Grafana' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Stop Grafana' })).toBeNull();
+
+      rerender(
+        <TableView
+          apps={[app]}
+          selectedIds={[]}
+          onToggleSelect={vi.fn()}
+          onSelectAll={vi.fn()}
+          categories={categories}
+          density="compact"
+          onOpenDetail={vi.fn()}
+          onTogglePin={vi.fn()}
+          onReorderApps={vi.fn()}
+          onStartStop={onStartStop}
+          onUnlockAndRun={onUnlockAndRun}
+          safeMode={true}
+          readOnly={false}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Stop Grafana' }));
+      expect(screen.getByRole('button', { name: 'Unlock 5m' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Cancel unlock for Grafana' })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Unlock 5m' }));
+      expect(onUnlockAndRun).toHaveBeenCalledWith('Stop Grafana', expect.any(Function));
+      expect(onStartStop).toHaveBeenCalledWith(app, 'stop');
+    });
+  });
+
+  describe('GridView & ListView', () => {
+    it('GridView renders AppCard items grouped by category and supports empty filtered state', () => {
+      const app = makeApp({ id: 'app-1', name: 'Grafana', category_id: 'monitoring' });
+      const onResetFilters = vi.fn();
+
+      const { rerender } = render(
+        <TelemetryProvider>
+          <GridView
+            apps={[app]}
+            categories={categories}
+            onOpenDetail={vi.fn()}
+            groupBy="category"
+            density="compact"
+          />
+        </TelemetryProvider>,
+      );
+
+      expect(screen.getByText('Monitoring')).toBeTruthy();
+      expect(screen.getByRole('link', { name: /Grafana/i })).toBeTruthy();
+
+      rerender(
+        <TelemetryProvider>
+          <GridView
+            apps={[]}
+            categories={categories}
+            onOpenDetail={vi.fn()}
+            isFiltered={true}
+            onResetFilters={onResetFilters}
+          />
+        </TelemetryProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+      expect(onResetFilters).toHaveBeenCalledTimes(1);
+    });
+
+    it('ListView renders semantic rows, 1-click launch, Pin/Unpin, and hides Pin when readOnly={true}', () => {
+      const app = makeApp({ id: 'app-1', name: 'Grafana', pinned: false });
+      const onTogglePin = vi.fn();
+      const onOpenDetail = vi.fn();
+
+      const { rerender } = render(
+        <ListView
+          apps={[app]}
+          categories={categories}
+          onOpenDetail={onOpenDetail}
+          onTogglePin={onTogglePin}
+          density="comfy"
+          readOnly={false}
+        />,
+      );
+
+      expect(screen.getByRole('img', { name: 'Status: up' })).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Open Grafana' }).getAttribute('href')).toBe('http://localhost:3000');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Pin Grafana' }));
+      expect(onTogglePin).toHaveBeenCalledWith(app);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Logs for Grafana' }));
+      expect(onOpenDetail).toHaveBeenCalledWith(app, 'logs');
+
+      rerender(
+        <ListView
+          apps={[app]}
+          categories={categories}
+          onOpenDetail={onOpenDetail}
+          onTogglePin={onTogglePin}
+          readOnly={true}
+        />,
+      );
+
+      expect(screen.queryByRole('button', { name: 'Pin Grafana' })).toBeNull();
+    });
   });
 
   describe('BoardView', () => {
-    it('clears draggedAppId on dragEnd and renders unrecognized category_id in Uncategorized fallback column', () => {
+    it('clears draggedAppId on dragEnd and renders a single Uncategorized column even when categories includes "uncategorized"', () => {
+      const categoriesWithUncat: Category[] = [
+        ...categories,
+        { id: 'uncategorized', name: 'Uncategorized', color: '#8892A6', mode: 'auto', sort_order: 99 },
+      ];
       const knownApp = makeApp({ id: 'app-1', name: 'Grafana', category_id: 'monitoring' });
-      const orphanApp = makeApp({ id: 'app-2', name: 'Orphan', port: 8081, category_id: 'nonexistent-cat' });
+      const explicitUncatApp = makeApp({ id: 'app-2', name: 'Loose', port: 8080, category_id: 'uncategorized' });
+      const orphanApp = makeApp({ id: 'app-3', name: 'Orphan', port: 8081, category_id: 'nonexistent-cat' });
 
       render(
         <BoardView
-          apps={[knownApp, orphanApp]}
-          categories={categories}
+          apps={[knownApp, explicitUncatApp, orphanApp]}
+          categories={categoriesWithUncat}
           onOpenDetail={vi.fn()}
           onMoveAppCategory={vi.fn()}
           onNewCategoryClick={vi.fn()}
         />,
       );
 
-      expect(screen.getByText('Uncategorized')).toBeTruthy();
+      const uncatHeaders = screen.getAllByText('Uncategorized');
+      expect(uncatHeaders.length).toBe(1);
+      expect(screen.getByText('Loose')).toBeTruthy();
       expect(screen.getByText('Orphan')).toBeTruthy();
 
       const card = screen.getByText('Grafana').closest('.board-card')!;
@@ -209,7 +343,7 @@ describe('ServicesViews', () => {
   });
 
   describe('SavedViewTabs & ServicesToolbar', () => {
-    it('deletes a custom saved view via ConfirmDialog -> onDeleteView and saves actual columns/tagFilter/search', () => {
+    it('SavedViewTabs deletes a custom saved view via ConfirmDialog -> onDeleteView and saves actual columns/tagFilter/search', () => {
       const customView: ViewItem = {
         id: 'v_custom_1',
         name: 'My Metrics',
@@ -248,13 +382,11 @@ describe('ServicesViews', () => {
         </TelemetryProvider>,
       );
 
-      // Delete custom view via ConfirmDialog
       fireEvent.click(screen.getByRole('button', { name: 'Delete view My Metrics' }));
       const dialog = screen.getByRole('dialog');
       fireEvent.click(within(dialog).getByRole('button', { name: /Delete/i }));
       expect(onDeleteView).toHaveBeenCalledWith('v_custom_1');
 
-      // Save view captures actual columns, tagFilter, and search
       fireEvent.click(screen.getByRole('button', { name: /Save View/i }));
       const saveDialog = screen.getByRole('dialog', { name: 'Save Current View' });
       fireEvent.change(within(saveDialog).getByLabelText('View name'), {
@@ -277,21 +409,34 @@ describe('ServicesViews', () => {
       );
     });
 
-    it('ServicesToolbar hides irrelevant controls on Board view and uses Dropdown for filters', () => {
+    it('ServicesToolbar hides irrelevant controls on Board view and supports Saved Views dropdown (select/save/delete)', () => {
+      const customView: ViewItem = {
+        id: 'v_custom_2',
+        name: 'Docker Metrics',
+        filters: { source: 'docker', tag: 'metrics' },
+        sort: { by: 'port', dir: 'asc' },
+        group_by: 'none',
+        view_type: 'table',
+        columns: ['port', 'source'],
+      };
       const onChangeViewType = vi.fn();
       const onChangeSourceFilter = vi.fn();
+      const onSelectView = vi.fn();
+      const onSaveCurrentView = vi.fn();
+      const onDeleteView = vi.fn();
 
       const { rerender } = render(
         <ServicesToolbar
           viewType="table"
           onChangeViewType={onChangeViewType}
-          sourceFilter=""
+          sourceFilter="docker"
           onChangeSourceFilter={onChangeSourceFilter}
           statusFilter=""
           onChangeStatusFilter={vi.fn()}
-          tagFilter=""
+          tagFilter="metrics"
           onChangeTagFilter={vi.fn()}
           tags={['metrics', 'core']}
+          search="graf"
           sortBy="name"
           sortDir="asc"
           onChangeSort={vi.fn()}
@@ -303,20 +448,53 @@ describe('ServicesViews', () => {
           density="compact"
           onChangeDensity={vi.fn()}
           onToggleCustomize={vi.fn()}
+          visibleFields={{ port: true, source: true, bind: false }}
+          views={[customView]}
+          activeViewId="all"
+          onSelectView={onSelectView}
+          onSaveCurrentView={onSaveCurrentView}
+          onDeleteView={onDeleteView}
         />,
       );
 
-      // Density, Group, and Customize are visible in table view
       expect(screen.getByRole('button', { name: /Group/i })).toBeTruthy();
       expect(screen.getByRole('button', { name: /Density|Compact|Comfy/i })).toBeTruthy();
       expect(screen.getByRole('button', { name: /Customize/i })).toBeTruthy();
 
-      // Source dropdown opens and selects
       fireEvent.click(screen.getByRole('button', { name: /Source/i }));
       fireEvent.click(screen.getByRole('button', { name: 'Docker' }));
       expect(onChangeSourceFilter).toHaveBeenCalledWith('docker');
 
-      // Switch to board view: Group, Density, Customize should be hidden
+      // Saved Views dropdown: select, delete, save
+      fireEvent.click(screen.getByRole('button', { name: /Views:/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Docker Metrics' }));
+      expect(onSelectView).toHaveBeenCalledWith('v_custom_2');
+
+      fireEvent.click(screen.getByRole('button', { name: /Views:/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete view Docker Metrics' }));
+      const confirmDialog = screen.getByRole('dialog');
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: /Delete/i }));
+      expect(onDeleteView).toHaveBeenCalledWith('v_custom_2');
+
+      fireEvent.click(screen.getByRole('button', { name: /Views:/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Save Current View/i }));
+      const saveDialog = screen.getByRole('dialog', { name: 'Save Current View' });
+      fireEvent.change(within(saveDialog).getByLabelText('View name'), {
+        target: { value: 'Toolbar Saved' },
+      });
+      fireEvent.submit(within(saveDialog).getByLabelText('View name').closest('form')!);
+      expect(onSaveCurrentView).toHaveBeenCalledWith(
+        'Toolbar Saved',
+        expect.objectContaining({
+          columns: ['port', 'source'],
+          filters: expect.objectContaining({
+            source: 'docker',
+            tag: 'metrics',
+            search: 'graf',
+          }),
+        }),
+      );
+
       rerender(
         <ServicesToolbar
           viewType="board"

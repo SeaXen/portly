@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { AppItem, Category } from '../types';
+import { useOptionalTelemetry } from '../state/TelemetryContext';
 import { EmptyState } from './EmptyState';
 import type { InspectorTab } from './AppCard';
 
@@ -15,6 +16,35 @@ interface BoardViewProps {
   onResetFilters?: () => void;
 }
 
+interface BoardMetricsProps {
+  appId: string;
+  fallbackCpu: number | null;
+  fallbackRam: number | null;
+  fallbackStatsAge?: number | null;
+}
+
+const BoardMetrics: React.FC<BoardMetricsProps> = React.memo(
+  ({ appId, fallbackCpu, fallbackRam, fallbackStatsAge }) => {
+    const telemetry = useOptionalTelemetry();
+    const live = telemetry?.appMetrics[appId];
+    const cpu = live ? live.cpu_percent : fallbackCpu;
+    const ram = live ? live.ram_mb : fallbackRam;
+    const statsAge = live?.stats_age_sec !== undefined ? live.stats_age_sec : fallbackStatsAge;
+    const statsStale = statsAge == null || statsAge > 15;
+
+    return (
+      <div
+        className="app-card-metrics mono-num"
+        title={statsStale ? 'Stale or unavailable stats' : undefined}
+      >
+        CPU {cpu == null ? '—' : `${cpu}%`} · RAM {ram == null ? '—' : `${ram} MB`}
+      </div>
+    );
+  },
+);
+
+BoardMetrics.displayName = 'BoardMetrics';
+
 export const BoardView: React.FC<BoardViewProps> = React.memo(({
   apps,
   categories,
@@ -29,13 +59,24 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
   const [draggedAppId, setDraggedAppId] = useState<string | null>(null);
   const [activeDropCategory, setActiveDropCategory] = useState<string | null>(null);
 
-  const categoryIds = useMemo(() => new Set(categories.map((c) => c.id)), [categories]);
+  const uncategorizedCat = useMemo(
+    () => categories.find((c) => c.id === 'uncategorized'),
+    [categories],
+  );
+  const knownCategories = useMemo(
+    () => categories.filter((c) => c.id !== 'uncategorized'),
+    [categories],
+  );
+  const knownCategoryIds = useMemo(
+    () => new Set(knownCategories.map((c) => c.id)),
+    [knownCategories],
+  );
 
   const { appsByCategory, uncategorizedApps } = useMemo(() => {
     const map = new Map<string, AppItem[]>();
     const uncat: AppItem[] = [];
     for (const app of apps) {
-      if (categoryIds.has(app.category_id)) {
+      if (knownCategoryIds.has(app.category_id)) {
         const list = map.get(app.category_id);
         if (list) list.push(app);
         else map.set(app.category_id, [app]);
@@ -44,7 +85,7 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
       }
     }
     return { appsByCategory: map, uncategorizedApps: uncat };
-  }, [apps, categoryIds]);
+  }, [apps, knownCategoryIds]);
 
   const handleDragStart = (e: React.DragEvent, appId: string) => {
     if (readOnly) {
@@ -94,7 +135,7 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
     );
   }
 
-  const columns: Array<{ id: string; name: string; color?: string; mode?: string; items: AppItem[] }> = categories
+  const columns: Array<{ id: string; name: string; color?: string; mode?: string; items: AppItem[] }> = knownCategories
     .filter((cat) => draggedAppId || (appsByCategory.get(cat.id)?.length ?? 0) > 0)
     .map((cat) => ({
       id: cat.id,
@@ -104,10 +145,12 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
       items: appsByCategory.get(cat.id) ?? [],
     }));
 
-  if (uncategorizedApps.length > 0) {
+  if (uncategorizedApps.length > 0 || (draggedAppId && uncategorizedCat)) {
     columns.push({
       id: 'uncategorized',
-      name: 'Uncategorized',
+      name: uncategorizedCat?.name || 'Uncategorized',
+      color: uncategorizedCat?.color,
+      mode: uncategorizedCat?.mode || 'auto',
       items: uncategorizedApps,
     });
   }
@@ -139,7 +182,6 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
               {col.items.map((app) => {
                 const launchUrl = (app.url_override || app.open_url || '').trim();
                 const isWebApp = /^https?:\/\//i.test(launchUrl);
-                const statsStale = app.stats_age_sec == null || app.stats_age_sec > 15;
 
                 return (
                   <div
@@ -171,7 +213,11 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
                           </button>
                         )}
                       </div>
-                      <span className={`status-dot status-dot-${app.status}`} />
+                      <span
+                        className={`status-dot status-dot-${app.status}`}
+                        role="img"
+                        aria-label={`Status: ${app.status}`}
+                      />
                     </div>
 
                     <div className="app-card-meta">
@@ -202,12 +248,12 @@ export const BoardView: React.FC<BoardViewProps> = React.memo(({
                       </button>
                     </div>
 
-                    <div
-                      className="app-card-metrics mono-num"
-                      title={statsStale ? 'Stale or unavailable stats' : undefined}
-                    >
-                      CPU {app.cpu_percent == null ? '—' : `${app.cpu_percent}%`} · RAM {app.ram_mb == null ? '—' : `${app.ram_mb} MB`}
-                    </div>
+                    <BoardMetrics
+                      appId={app.id}
+                      fallbackCpu={app.cpu_percent}
+                      fallbackRam={app.ram_mb}
+                      fallbackStatsAge={app.stats_age_sec}
+                    />
                   </div>
                 );
               })}

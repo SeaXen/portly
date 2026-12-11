@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { AppItem, Category } from '../types';
+import { useOptionalTelemetry } from '../state/TelemetryContext';
 import { AppIcon } from './AppIcon';
 import { Icon } from './Icon';
 import { EmptyState } from './EmptyState';
@@ -40,6 +41,68 @@ function formatUptime(uptimeSec: number | null): string {
   }
   return `${Math.floor(uptimeSec / 60)}m`;
 }
+
+interface TableMetricsCellsProps {
+  appId: string;
+  fallbackCpu: number | null;
+  fallbackRam: number | null;
+  fallbackUptime: number | null;
+  fallbackStatsAge?: number | null;
+  showCpuRam: boolean;
+  showUptime: boolean;
+}
+
+const TableMetricsCells: React.FC<TableMetricsCellsProps> = React.memo(
+  ({ appId, fallbackCpu, fallbackRam, fallbackUptime, fallbackStatsAge, showCpuRam, showUptime }) => {
+    const telemetry = useOptionalTelemetry();
+    const live = telemetry?.appMetrics[appId];
+
+    const rawCpu = live ? live.cpu_percent : fallbackCpu;
+    const cpuVal = rawCpu == null ? null : Math.min(100, Math.max(0, rawCpu));
+    const ramVal = live ? live.ram_mb : fallbackRam;
+    const uptimeVal = live ? live.uptime_sec : fallbackUptime;
+    const statsAge = live?.stats_age_sec !== undefined ? live.stats_age_sec : fallbackStatsAge;
+    const statsStale = statsAge == null || statsAge > 15;
+
+    return (
+      <>
+        {showCpuRam && (
+          <div className="services-cell">
+            <div className="services-cpu-bar">
+              <div
+                className="services-cpu-fill"
+                style={{ width: `${cpuVal === null ? 0 : Math.max(4, cpuVal)}%` }}
+              />
+            </div>
+            <span
+              className="mono-num"
+              title={statsStale ? 'Stale or unavailable stats' : undefined}
+            >
+              {cpuVal === null ? '—' : `${cpuVal}%`}
+            </span>
+          </div>
+        )}
+
+        {showCpuRam && (
+          <div
+            className="services-cell mono-num"
+            title={statsStale ? 'Stale or unavailable stats' : undefined}
+          >
+            {ramVal == null ? '—' : `${ramVal} MB`}
+          </div>
+        )}
+
+        {showUptime && (
+          <div className="services-cell mono-num">
+            {formatUptime(uptimeVal)}
+          </div>
+        )}
+      </>
+    );
+  },
+);
+
+TableMetricsCells.displayName = 'TableMetricsCells';
 
 export const TableView: React.FC<TableViewProps> = React.memo(({
   apps,
@@ -96,7 +159,7 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
     showCpuRam ? '92px' : null,
     showCpuRam ? '76px' : null,
     showUptime ? '76px' : null,
-    '210px',
+    '220px',
   ]
     .filter(Boolean)
     .join(' ');
@@ -142,6 +205,11 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
     if (dropTargetId !== targetId) {
       setDropTargetId(targetId);
     }
+  };
+
+  const handleRowDragLeave = (e: React.DragEvent, targetId: string) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    if (dropTargetId === targetId) setDropTargetId(null);
   };
 
   const handleRowDrop = (e: React.DragEvent, targetId: string) => {
@@ -215,8 +283,6 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
             {grp.items.map((app) => {
               const isSelected = selectedSet.has(app.id);
               const catName = getCategoryName(app.category_id);
-              const cpuVal = app.cpu_percent == null ? null : Math.min(100, Math.max(0, app.cpu_percent));
-              const statsStale = app.stats_age_sec == null || app.stats_age_sec > 15;
               const launchUrl = (app.url_override || app.open_url || '').trim();
               const isWebApp = /^https?:\/\//i.test(launchUrl);
               const isTlsExpired = Boolean(app.tls_expired);
@@ -250,9 +316,7 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
                     .join(' ')}
                   style={{ gridTemplateColumns: gridCols }}
                   onDragOver={(e) => handleRowDragOver(e, app.id)}
-                  onDragLeave={() => {
-                    if (dropTargetId === app.id) setDropTargetId(null);
-                  }}
+                  onDragLeave={(e) => handleRowDragLeave(e, app.id)}
                   onDrop={(e) => handleRowDrop(e, app.id)}
                   onDragEnd={handleDragEnd}
                 >
@@ -371,45 +435,25 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
                   {/* Status */}
                   <div className="services-cell">
                     <span className="status-pill">
-                      <span className={`status-dot status-dot-${app.status}`} />
+                      <span
+                        className={`status-dot status-dot-${app.status}`}
+                        role="img"
+                        aria-label={`Status: ${app.status}`}
+                      />
                       <span>{app.status}</span>
                     </span>
                   </div>
 
-                  {/* CPU */}
-                  {showCpuRam && (
-                    <div className="services-cell">
-                      <div className="services-cpu-bar">
-                        <div
-                          className="services-cpu-fill"
-                          style={{ width: `${cpuVal === null ? 0 : Math.max(4, cpuVal)}%` }}
-                        />
-                      </div>
-                      <span
-                        className="mono-num"
-                        title={statsStale ? 'Stale or unavailable stats' : undefined}
-                      >
-                        {cpuVal === null ? '—' : `${cpuVal}%`}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* RAM */}
-                  {showCpuRam && (
-                    <div
-                      className="services-cell mono-num"
-                      title={statsStale ? 'Stale or unavailable stats' : undefined}
-                    >
-                      {app.ram_mb == null ? '—' : `${app.ram_mb} MB`}
-                    </div>
-                  )}
-
-                  {/* Uptime */}
-                  {showUptime && (
-                    <div className="services-cell mono-num">
-                      {formatUptime(app.uptime_sec)}
-                    </div>
-                  )}
+                  {/* Live CPU, RAM, Uptime */}
+                  <TableMetricsCells
+                    appId={app.id}
+                    fallbackCpu={app.cpu_percent}
+                    fallbackRam={app.ram_mb}
+                    fallbackUptime={app.uptime_sec}
+                    fallbackStatsAge={app.stats_age_sec}
+                    showCpuRam={showCpuRam}
+                    showUptime={showUptime}
+                  />
 
                   {/* Actions */}
                   <div className="services-cell services-row-actions">
@@ -426,7 +470,7 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
                       </a>
                     )}
 
-                    {onTogglePin && (
+                    {!readOnly && onTogglePin && (
                       <button
                         type="button"
                         className={`btn-icon btn-xs is-ghost ${app.pinned ? 'is-pinned' : ''}`}
@@ -441,22 +485,32 @@ export const TableView: React.FC<TableViewProps> = React.memo(({
                       </button>
                     )}
 
-                    {!readOnly && pendingUnlockId === app.id ? (
-                      <button
-                        type="button"
-                        className="btn-secondary btn-xs"
-                        onClick={(e) => {
-                          setPendingUnlockId(null);
-                          const label = `${nextAction === 'start' ? 'Start' : 'Stop'} ${app.name}`;
-                          if (onUnlockAndRun) {
-                            onUnlockAndRun(label, () => runLifecycle(e));
-                          } else {
-                            runLifecycle(e);
-                          }
-                        }}
-                      >
-                        Unlock 5m
-                      </button>
+                    {!readOnly && safeMode && pendingUnlockId === app.id ? (
+                      <span className="services-row-actions">
+                        <button
+                          type="button"
+                          className="btn-secondary btn-xs"
+                          onClick={(e) => {
+                            setPendingUnlockId(null);
+                            const label = `${nextAction === 'start' ? 'Start' : 'Stop'} ${app.name}`;
+                            if (onUnlockAndRun) {
+                              onUnlockAndRun(label, () => runLifecycle(e));
+                            } else {
+                              runLifecycle(e);
+                            }
+                          }}
+                        >
+                          Unlock 5m
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-icon btn-xs is-ghost"
+                          aria-label={`Cancel unlock for ${app.name}`}
+                          onClick={() => setPendingUnlockId(null)}
+                        >
+                          <Icon name="x" size={12} />
+                        </button>
+                      </span>
                     ) : (
                       !readOnly && (
                         <button

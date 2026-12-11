@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { AppItem, Category } from '../types';
+import { useOptionalTelemetry } from '../state/TelemetryContext';
 import { AppIcon } from './AppIcon';
 import { EmptyState } from './EmptyState';
 import type { InspectorTab } from './AppCard';
@@ -17,12 +18,42 @@ interface ListViewProps {
   onResetFilters?: () => void;
 }
 
+interface ListMetricsProps {
+  appId: string;
+  fallbackCpu: number | null;
+  fallbackRam: number | null;
+  fallbackStatsAge?: number | null;
+}
+
+const ListMetrics: React.FC<ListMetricsProps> = React.memo(
+  ({ appId, fallbackCpu, fallbackRam, fallbackStatsAge }) => {
+    const telemetry = useOptionalTelemetry();
+    const live = telemetry?.appMetrics[appId];
+    const cpu = live ? live.cpu_percent : fallbackCpu;
+    const ram = live ? live.ram_mb : fallbackRam;
+    const statsAge = live?.stats_age_sec !== undefined ? live.stats_age_sec : fallbackStatsAge;
+    const statsStale = statsAge == null || statsAge > 15;
+
+    return (
+      <span
+        className="mono-num app-card-metrics service-list-secondary"
+        title={statsStale ? 'Stale or unavailable stats' : undefined}
+      >
+        {cpu == null ? '—' : `${cpu}%`} · {ram == null ? '—' : `${ram} MB`}
+      </span>
+    );
+  },
+);
+
+ListMetrics.displayName = 'ListMetrics';
+
 export const ListView: React.FC<ListViewProps> = React.memo(({
   apps,
   onOpenDetail,
   categories,
   density = 'compact',
   groupBy = 'none',
+  readOnly = false,
   onTogglePin,
   isFiltered = false,
   isLoading = false,
@@ -90,12 +121,15 @@ export const ListView: React.FC<ListViewProps> = React.memo(({
             {grp.items.map((app) => {
               const launchUrl = (app.url_override || app.open_url || '').trim();
               const isWebApp = /^https?:\/\//i.test(launchUrl);
-              const statsStale = app.stats_age_sec == null || app.stats_age_sec > 15;
 
               return (
                 <div key={app.id} className="service-list-row" data-app-id={app.id}>
                   <div className="services-cell">
-                    <span className={`status-dot status-dot-${app.status}`} />
+                    <span
+                      className={`status-dot status-dot-${app.status}`}
+                      role="img"
+                      aria-label={`Status: ${app.status}`}
+                    />
                     <AppIcon appId={app.id} name={app.name} source={app.source} size={24} />
                     {isWebApp ? (
                       <a
@@ -126,12 +160,12 @@ export const ListView: React.FC<ListViewProps> = React.memo(({
                     <span className="mono-num app-card-metrics service-list-secondary">
                       {app.bind}
                     </span>
-                    <span
-                      className="mono-num app-card-metrics service-list-secondary"
-                      title={statsStale ? 'Stale or unavailable stats' : undefined}
-                    >
-                      {app.cpu_percent == null ? '—' : `${app.cpu_percent}%`} · {app.ram_mb == null ? '—' : `${app.ram_mb} MB`}
-                    </span>
+                    <ListMetrics
+                      appId={app.id}
+                      fallbackCpu={app.cpu_percent}
+                      fallbackRam={app.ram_mb}
+                      fallbackStatsAge={app.stats_age_sec}
+                    />
                     <span className="badge badge-neutral">{app.source}</span>
 
                     {isWebApp && (
@@ -146,10 +180,10 @@ export const ListView: React.FC<ListViewProps> = React.memo(({
                       </a>
                     )}
 
-                    {onTogglePin && (
+                    {!readOnly && onTogglePin && (
                       <button
                         type="button"
-                        className="btn-icon btn-xs is-ghost"
+                        className={`btn-icon btn-xs is-ghost ${app.pinned ? 'is-pinned' : ''}`}
                         aria-label={app.pinned ? `Unpin ${app.name}` : `Pin ${app.name}`}
                         aria-pressed={app.pinned}
                         onClick={() => onTogglePin(app)}

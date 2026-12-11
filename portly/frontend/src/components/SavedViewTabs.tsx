@@ -111,7 +111,7 @@ export const SavedViewTabs: React.FC<SavedViewTabsProps> = ({
 
   return (
     <>
-      <div className="saved-views-bar" role="tablist" aria-label="Saved views">
+      <div className="saved-views-bar" role="region" aria-label="Saved views">
         {allTabs.map((v) => {
           const isActive = activeViewId === v.id;
           const count = getCountForView(v.id);
@@ -121,8 +121,7 @@ export const SavedViewTabs: React.FC<SavedViewTabsProps> = ({
             <div key={v.id} className={`saved-view-tab ${isActive ? 'is-active' : ''}`}>
               <button
                 type="button"
-                role="tab"
-                aria-selected={isActive}
+                aria-pressed={isActive}
                 className="saved-view-tab-btn"
                 onClick={() => onSelectView(v.id)}
               >
@@ -176,24 +175,36 @@ export const SavedViewTabs: React.FC<SavedViewTabsProps> = ({
               }
             }}
           >
-            <h3 className="modal-title">Save Current View</h3>
-            <p className="modal-desc">
-              Save current filters, sort order, and column visibility as a tab.
-            </p>
-            <form onSubmit={handleSave} className="modal-form">
-              <input
-                type="text"
-                name="viewName"
-                aria-label="View name"
-                autoComplete="off"
-                placeholder="View name (e.g. Backend only)"
-                value={newViewName}
-                onChange={(e) => setNewViewName(e.target.value)}
-                autoFocus
-                className="input"
-                required
-              />
-              <div className="modal-actions">
+            <div className="modal-header">
+              <h3 className="modal-title">Save Current View</h3>
+              <button
+                type="button"
+                className="btn-icon btn-sm is-ghost"
+                aria-label="Close"
+                onClick={() => setShowSaveModal(false)}
+              >
+                <Icon name="x" size={15} />
+              </button>
+            </div>
+            <form onSubmit={handleSave}>
+              <div className="modal-body">
+                <p className="field-hint">
+                  Save current filters, sort order, and column visibility as a tab.
+                </p>
+                <input
+                  type="text"
+                  name="viewName"
+                  aria-label="View name"
+                  autoComplete="off"
+                  placeholder="View name (e.g. Backend only)"
+                  value={newViewName}
+                  onChange={(e) => setNewViewName(e.target.value)}
+                  autoFocus
+                  className="input"
+                  required
+                />
+              </div>
+              <div className="modal-footer">
                 <button type="button" className="btn-secondary" onClick={() => setShowSaveModal(false)}>
                   Cancel
                 </button>
