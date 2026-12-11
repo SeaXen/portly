@@ -1,5 +1,5 @@
 // Portly Progressive Web App Service Worker
-const CACHE_NAME = 'portly-v5';
+const CACHE_NAME = 'portly-v6';
 const MAX_ASSET_ENTRIES = 60;
 const PRECACHE_URLS = [
   '/',

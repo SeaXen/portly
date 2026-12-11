@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../api';
 import type { AppItem, Category } from '../../types';
+import { AppGlyph } from '../../layouts/AppGlyph';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { useToast } from '../Toast';
 import { AppDetailData, SafeActionRunner } from './inspectorUtils';
@@ -265,17 +266,27 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <label htmlFor="settings-icon" className="field-label">
               Icon Override
             </label>
-            <input
-              id="settings-icon"
-              name="iconOverride"
-              type="text"
-              className="input"
-              disabled={readOnly}
-              placeholder="URL or icon slug"
-              value={iconOverride}
-              onChange={(e) => setIconOverride(e.target.value)}
-              autoComplete="off"
-            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <AppGlyph
+                name={name || mergedApp.name}
+                icon={iconOverride.trim() || undefined}
+                appId={app.id}
+                tryFavicon={mergedApp.is_web === true}
+                size={32}
+                radius={8}
+              />
+              <input
+                id="settings-icon"
+                name="iconOverride"
+                type="text"
+                className="input"
+                disabled={readOnly}
+                placeholder="https://... or /icons/..."
+                value={iconOverride}
+                onChange={(e) => setIconOverride(e.target.value)}
+                autoComplete="off"
+              />
+            </div>
           </div>
         </div>
 

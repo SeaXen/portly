@@ -78,4 +78,23 @@ describe('AppTile (Task 3.2)', () => {
     fireEvent.click(copyBtn);
     expect(writeText).toHaveBeenCalledWith('localhost:5432');
   });
+
+  it('marks health dot as slow strictly when health_latency_ms > 800 (800 ok, 801 slow)', () => {
+    const okApp = mkApp({ health_latency_ms: 800 });
+    const slowApp = mkApp({ id: 'docker:slow:8097/tcp', health_latency_ms: 801 });
+
+    const { rerender } = render(
+      <ToastProvider>
+        <AppTile group={mkGroup([okApp])} onOpen={vi.fn()} onSelect={vi.fn()} onTogglePin={vi.fn()} />
+      </ToastProvider>,
+    );
+    expect(screen.getByLabelText('Running')).toBeTruthy();
+
+    rerender(
+      <ToastProvider>
+        <AppTile group={mkGroup([slowApp])} onOpen={vi.fn()} onSelect={vi.fn()} onTogglePin={vi.fn()} />
+      </ToastProvider>,
+    );
+    expect(screen.getByLabelText('Running (slow 801 ms)')).toBeTruthy();
+  });
 });

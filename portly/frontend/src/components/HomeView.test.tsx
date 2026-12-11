@@ -149,4 +149,27 @@ describe('HomeView layout switch (Task 4.1)', () => {
     fireEvent.click(resetBtn);
     expect(onResetFilters).toHaveBeenCalledTimes(1);
   });
+
+  it('orders Recent chip apps newest-first across repeated opens', async () => {
+    localStorage.clear();
+    const a1 = makeApp({ id: 'docker:a:3001/tcp', name: 'Alpha', display_name: 'Alpha', group_id: 'g-a', port: 3001, open_url: 'http://localhost:3001' });
+    const a2 = makeApp({ id: 'docker:b:3002/tcp', name: 'Beta', display_name: 'Beta', group_id: 'g-b', port: 3002, open_url: 'http://localhost:3002' });
+    const a3 = makeApp({ id: 'docker:c:3003/tcp', name: 'Gamma', display_name: 'Gamma', group_id: 'g-c', port: 3003, open_url: 'http://localhost:3003' });
+    vi.stubGlobal('open', vi.fn());
+
+    try {
+      renderHome({ apps: [a1, a2, a3], allApps: [a1, a2, a3] });
+      await waitFor(() => expect(screen.getByText('Alpha')).toBeTruthy());
+
+      fireEvent.click(screen.getByRole('button', { name: /Open Alpha/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Open Beta/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Open Gamma/i }));
+
+      fireEvent.click(screen.getByRole('button', { name: /^Recent$/i }));
+      const raw = JSON.parse(localStorage.getItem('portly.recent') || '[]');
+      expect(raw.slice(0, 3)).toEqual(['g-c', 'g-b', 'g-a']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

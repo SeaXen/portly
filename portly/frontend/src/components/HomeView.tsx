@@ -83,6 +83,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [localSource, setLocalSource] = useState('');
   const [localStatus, setLocalStatus] = useState('');
   const [localShowSys, setLocalShowSys] = useState(false);
+  const [recentOnly, setRecentOnly] = useState(false);
 
   const activeSource = onSourceFilterChange ? (controlledSource ?? '') : localSource;
   const activeStatus = onStatusFilterChange ? (controlledStatus ?? '') : localStatus;
@@ -104,10 +105,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
     });
   }, [apps, activeSource, activeStatus]);
 
-  const groups = useMemo(
-    () => groupApps(filteredByChip, { showSystemPorts: showSys }),
-    [filteredByChip, showSys],
-  );
+  const groups = useMemo(() => {
+    const base = groupApps(filteredByChip, { showSystemPorts: showSys });
+    if (!recentOnly) return base;
+    let recentIds: string[] = [];
+    try {
+      recentIds = JSON.parse(localStorage.getItem('portly.recent') || '[]');
+      if (!Array.isArray(recentIds)) recentIds = [];
+    } catch {
+      recentIds = [];
+    }
+    const byId = new Map(base.map((g) => [g.id, g]));
+    return recentIds.map((id) => byId.get(id)).filter((g): g is AppGroup => Boolean(g));
+  }, [filteredByChip, showSys, recentOnly]);
 
   const telemetry: LayoutTelemetry = useMemo(
     () => ({
@@ -183,13 +193,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="home-filter-pills" role="group" aria-label="Quick filters">
           <button
             type="button"
-            className={`filter-chip${!activeSource && !activeStatus ? ' is-active' : ''}`}
+            className={`filter-chip${!activeSource && !activeStatus && !recentOnly ? ' is-active' : ''}`}
             onClick={() => {
               setSource('');
               setStatus('');
+              setRecentOnly(false);
             }}
           >
             All
+          </button>
+          <button
+            type="button"
+            className={`filter-chip${recentOnly ? ' is-active' : ''}`}
+            aria-pressed={recentOnly}
+            onClick={() => setRecentOnly((r) => !r)}
+          >
+            Recent
           </button>
           <button
             type="button"

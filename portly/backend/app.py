@@ -1566,6 +1566,17 @@ async def get_app_detail(app_id: str, user: Dict[str, Any] = Depends(require_aut
 
 @app.patch("/api/apps/{app_id:path}")
 async def patch_app(app_id: str, patch: AppPatchModel, user: Dict[str, Any] = Depends(require_admin)):
+    if patch.icon is not None:
+        raw_icon = patch.icon.strip()
+        if raw_icon and not (
+            raw_icon.startswith("http://")
+            or raw_icon.startswith("https://")
+            or raw_icon.startswith("/icons/")
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "INVALID_ICON_URL", "message": "Icon must be http(s):// URL or /icons/... path."},
+            )
     clean_kwargs = {k: v for k, v in patch.model_dump().items() if v is not None}
     updated = await asyncio.to_thread(store.upsert_app_override, app_id, **clean_kwargs)
     if patch.icon is not None or patch.url_override is not None:

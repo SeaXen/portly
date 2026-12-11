@@ -2,8 +2,17 @@ import { createContext, useContext, useState, useCallback, ReactNode } from 'rea
 import { ToastMessage } from '../types';
 import { Icon } from './Icon';
 
+interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+interface InternalToastItem extends ToastMessage {
+  action?: ToastAction;
+}
+
 interface ToastContextType {
-  toast: (message: string, type?: ToastMessage['type'], duration?: number) => void;
+  toast: (message: string, type?: ToastMessage['type'], duration?: number, action?: ToastAction) => void;
   success: (message: string) => void;
   error: (message: string) => void;
   warning: (message: string) => void;
@@ -13,16 +22,16 @@ interface ToastContextType {
 const ToastContext = createContext<ToastContextType | null>(null);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [toasts, setToasts] = useState<InternalToastItem[]>([]);
 
   const removeToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const toast = useCallback(
-    (message: string, type: ToastMessage['type'] = 'info', duration: number = 4000) => {
+    (message: string, type: ToastMessage['type'] = 'info', duration: number = 4000, action?: ToastAction) => {
       const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev, { id, type, message, duration }]);
+      setToasts((prev) => [...prev, { id, type, message, duration, action }]);
       if (duration > 0) {
         setTimeout(() => removeToast(id), duration);
       }
@@ -81,6 +90,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             >
               <span style={{ display: 'inline-flex' }}><Icon name={iconName} size={16} color={borderColor} /></span>
               <span style={{ flex: 1, wordBreak: 'break-word', lineHeight: 1.4 }}>{t.message}</span>
+              {t.action && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs"
+                  onClick={() => {
+                    t.action?.onClick();
+                    removeToast(t.id);
+                  }}
+                >
+                  {t.action.label}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => removeToast(t.id)}

@@ -23,6 +23,7 @@ import type { AppearancePatch } from './components/AppearanceSettings';
 import { THEMES, isThemeId, type ThemeSetting } from './theme/themes';
 import { useTheme } from './theme/useTheme';
 import type { AppItem, Category } from './types';
+import { pickUnseenOpenedApp } from './utils/newAppDetector';
 
 const AddAppModal = lazy(() => import('./components/AddAppModal').then((m) => ({ default: m.AddAppModal })));
 const BulkActionBar = lazy(() => import('./components/BulkActionBar').then((m) => ({ default: m.BulkActionBar })));
@@ -73,7 +74,7 @@ interface AppProps {
 
 const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
   const readOnly = user?.role === 'viewer';
-  const { success, error, warning, info } = useToast();
+  const { toast, success, error, warning, info } = useToast();
   const {
     apps,
     conflicts,
@@ -95,7 +96,13 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
   } = useApps();
   const { safeModeFromStream, unlockRemainingFromStream } = useTelemetry();
 
-  const [activeNav, setActiveNav] = useState('home');
+  const [activeNav, setActiveNav] = useState(() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('nav');
+      if (p && VALID_NAVS.has(p)) return p;
+    } catch { /* ignore */ }
+    return 'home';
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [density, setDensity] = useState<'compact' | 'comfy'>('compact');
@@ -294,6 +301,18 @@ const AppShell: React.FC<AppProps> = ({ user, onLogout }) => {
     },
     [readOnly, optimisticPin, error],
   );
+
+  // Notify once per session when a newly discovered unpinned port opens
+  useEffect(() => {
+    if (initialLoading || readOnly || events.length === 0 || apps.length === 0) return;
+    const found = pickUnseenOpenedApp(events, apps);
+    if (!found) return;
+    const label = found.display_name || found.name;
+    toast(`New app detected: ${label}`, 'info', 7000, {
+      label: 'Add to library',
+      onClick: () => void handleTogglePin(found),
+    });
+  }, [events, apps, initialLoading, readOnly, toast, handleTogglePin]);
 
   const handleStartStop = useCallback(
     (app: AppItem, action: 'start' | 'stop') => {

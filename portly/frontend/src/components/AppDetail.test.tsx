@@ -121,4 +121,31 @@ describe('AppDetail (Task 5.1)', () => {
     fireEvent.click(screen.getByRole('button', { name: /back/i }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('supports Copy link and native navigator.share when available', () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1280, writable: true, configurable: true });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const share = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText }, share });
+
+    render(
+      <ToastProvider>
+        <AppDetail
+          appId="docker:grafana"
+          apps={[sampleApp]}
+          categories={categories}
+          safeMode={true}
+          onClose={vi.fn()}
+          onRefreshApps={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Copy link/i }));
+    expect(writeText).toHaveBeenCalledWith('http://localhost:3001');
+
+    const shareBtn = screen.getByRole('button', { name: /^Share$/i });
+    fireEvent.click(shareBtn);
+    expect(share).toHaveBeenCalledWith({ title: 'Grafana', url: 'http://localhost:3001' });
+  });
 });
