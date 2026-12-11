@@ -227,8 +227,10 @@ export const StacksView: React.FC<StacksViewProps> = ({
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', overflowY: 'auto', flex: 1 }}>
           {loading ? (
-            <div className="drawer-subtitle" style={{ textAlign: 'center', padding: 'var(--space-5) 0' }}>
-              Loading stacks…
+            <div aria-busy="true" aria-label="Loading stacks" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="skeleton skeleton-line" />
+              <div className="skeleton skeleton-line" />
+              <div className="skeleton skeleton-line" />
             </div>
           ) : stacks.length === 0 ? (
             <EmptyState
@@ -354,7 +356,8 @@ export const StacksView: React.FC<StacksViewProps> = ({
                       <button
                         type="button"
                         className="btn-secondary btn-sm"
-                        disabled={executingAction !== null}
+                        disabled={executingAction !== null || (safeMode && !onUnlockAndRun)}
+                        title={safeMode ? 'Safe Mode locked — unlock to control stack' : 'Deploy stack (docker compose up -d)'}
                         onClick={() => handleStackAction('up')}
                       >
                         {executingAction === 'up' ? 'Deploying…' : 'Deploy (Up -d)'}
@@ -362,7 +365,8 @@ export const StacksView: React.FC<StacksViewProps> = ({
                       <button
                         type="button"
                         className="btn-secondary btn-sm"
-                        disabled={executingAction !== null}
+                        disabled={executingAction !== null || (safeMode && !onUnlockAndRun)}
+                        title={safeMode ? 'Safe Mode locked — unlock to restart stack' : 'Restart stack'}
                         onClick={() => handleStackAction('restart')}
                       >
                         Restart
@@ -370,7 +374,8 @@ export const StacksView: React.FC<StacksViewProps> = ({
                       <button
                         type="button"
                         className="btn-danger btn-sm"
-                        disabled={executingAction !== null}
+                        disabled={executingAction !== null || (safeMode && !onUnlockAndRun)}
+                        title={safeMode ? 'Safe Mode locked — unlock to stop stack' : 'Stop stack (down)'}
                         onClick={() => {
                           if (safeMode) {
                             handleStackAction('down');

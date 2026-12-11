@@ -31,10 +31,28 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
   const [resService, setResService] = useState('');
   const [resDesc, setResDesc] = useState('');
   const [submittingRes, setSubmittingRes] = useState(false);
+  const [suggestions, setSuggestions] = useState<Record<number, number[]>>({});
 
   useEffect(() => {
     void loadReservations();
   }, []);
+
+  useEffect(() => {
+    if (conflicts.length === 0 || typeof api.suggestPorts !== 'function') return;
+    let cancelled = false;
+    const ports = Array.from(new Set(conflicts.map((c) => c.port)));
+    ports.forEach((port) => {
+      void Promise.resolve(api.suggestPorts(port))
+        .then((res) => {
+          if (cancelled || !res?.suggested) return;
+          setSuggestions((prev) => ({ ...prev, [port]: res.suggested }));
+        })
+        .catch(() => {});
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [conflicts]);
 
   const loadReservations = async () => {
     try {
@@ -98,7 +116,7 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
           {conflicts.length === 0 ? (
             <EmptyState
               variant="empty"
-              title="No Active Port Collisions"
+              title="No port conflicts"
               message="Every active listener on your system has a unique, uncontested port assignment."
               actionLabel="View All Services"
               onAction={() => onSelectNav('services')}
@@ -107,6 +125,11 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
               {conflicts.map((c, i) => {
                 const collidingApps = apps.filter((a) => a.port === c.port);
+                const freePorts = suggestions[c.port];
+                const explanation =
+                  collidingApps.length === 2
+                    ? `Two apps use port ${c.port}`
+                    : `${collidingApps.length || 2} apps use port ${c.port}`;
 
                 return (
                   <div key={`${c.port}-${i}`} className="conflict-card">
@@ -115,35 +138,48 @@ export const ConflictsView: React.FC<ConflictsViewProps> = ({
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 'var(--space-2)',
                         marginBottom: 'var(--space-3)',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
                         <span className="status-dot status-dot-conflict" />
                         <span style={{ fontWeight: 700, color: 'var(--danger)' }}>
                           Port Conflict on :{c.port}
                         </span>
+                        <span className="drawer-subtitle">· {explanation}</span>
                       </div>
-                      <span className="drawer-subtitle">{collidingApps.length} competing services</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                        {freePorts && freePorts.length > 0 && (
+                          <span className="badge badge-accent mono-num">
+                            Suggested free port: :{freePorts[0]}
+                          </span>
+                        )}
+                        <span className="drawer-subtitle">{collidingApps.length} competing services</span>
+                      </div>
                     </div>
 
                     <div
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
                         gap: 'var(--space-3)',
                       }}
                     >
                       {collidingApps.map((app) => (
                         <div key={app.id} className="conflict-app-card">
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, color: 'var(--text)' }}>{app.name}</div>
+                            <div style={{ fontWeight: 600, color: 'var(--text)' }}>
+                              {app.display_name || app.name}
+                            </div>
                             <div className="drawer-subtitle">
                               {app.source === 'docker'
-                                ? app.image
+                                ? app.container_name || app.image
                                 : app.process_name
                                   ? `${app.process_name}${app.pid ? ` (PID ${app.pid})` : ''}`
-                                  : 'Host'}
+                                  : 'Host'}{' '}
+                              · {app.bind}
                             </div>
                           </div>
 
