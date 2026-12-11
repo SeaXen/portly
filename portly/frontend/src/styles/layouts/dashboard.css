@@ -147,6 +147,9 @@
   display: block;
   font-size: var(--text-micro);
   color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dash-tile-dot {
@@ -168,6 +171,7 @@
 }
 
 .dash-tile-open {
+  flex-shrink: 0;
   background: var(--surface-2);
   color: var(--accent-text);
   border: 1px solid var(--border);

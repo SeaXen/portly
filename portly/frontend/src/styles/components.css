@@ -749,6 +749,15 @@
   pointer-events: none;
 }
 
+@media (max-width: 699px) {
+  .toast-viewport {
+    right: 12px;
+    left: 12px;
+    bottom: calc(76px + env(safe-area-inset-bottom));
+    max-width: none;
+  }
+}
+
 .toast {
   pointer-events: auto;
   display: flex;

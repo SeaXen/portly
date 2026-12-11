@@ -47,20 +47,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ toast, success, error, warning, info }}>
       {children}
-      <div
-        style={{
-          position: 'fixed',
-          bottom: 24,
-          right: 24,
-          zIndex: 9999,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
-          pointerEvents: 'none',
-          maxWidth: 420,
-        }}
-        aria-live="polite"
-      >
+      <div className="toast-viewport" aria-live="polite">
         {toasts.map((t) => {
           const isErr = t.type === 'error';
           const isWarn = t.type === 'warning';

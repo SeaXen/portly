@@ -1,0 +1,1 @@
+import"./index-DwE0fbaz.js";function o(n,r){return n==="conflict"?"Conflict":n==="down"?"Down":n==="up"?typeof r=="number"&&r>800?`Running (slow ${Math.round(r)} ms)`:"Running":"Unknown"}export{o as s};

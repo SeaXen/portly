@@ -171,6 +171,27 @@
 .drawer-tabs {
   padding: 0 22px;
   background: var(--surface-1);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.drawer-panel--detail .drawer-header,
+.app-detail-page .drawer-header,
+.app-detail-pane .drawer-header {
+  flex-wrap: wrap;
+}
+
+.drawer-panel--detail .drawer-header-main,
+.app-detail-page .drawer-header-main,
+.app-detail-pane .drawer-header-main {
+  flex: 1 1 260px;
+}
+
+.drawer-panel--detail .drawer-header-actions,
+.app-detail-page .drawer-header-actions,
+.app-detail-pane .drawer-header-actions {
+  flex: 1 1 100%;
+  max-width: 100%;
 }
 
 .drawer-body {
