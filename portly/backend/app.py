@@ -1526,7 +1526,8 @@ async def change_port_endpoint(
         old_name = existing.get("name") or plan["name"]
         old_host = existing.get("host") or "localhost"
         old_port = existing.get("port")
-        new_host = (data.bind or "").strip() or old_host
+        explicit_bind = (data.bind or "").strip() if "bind" in data.model_fields_set else ""
+        new_host = explicit_bind or old_host
         kwargs = {
             "health_path": existing.get("health_path", "/health"),
             "health_interval": existing.get("health_interval", 30),

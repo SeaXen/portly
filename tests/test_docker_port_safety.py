@@ -408,3 +408,35 @@ def test_custom_app_port_change_persists_bind_and_rolls_back_db_on_restart_error
     assert rolled_back["port"] == 4101
     assert rolled_back["host"] == "127.0.0.1"
     assert rolled_back["env"] == {"API_KEY": "secret"}
+
+
+def test_custom_app_port_change_omitting_bind_preserves_host(tmp_path, monkeypatch):
+    local_store = Store(str(tmp_path / "custom_remote.db"))
+    local_store.set_setting("safe_mode", "false")
+    local_store.upsert_custom_app(
+        "remote1",
+        "Remote Custom Svc",
+        "10.0.0.5",
+        8080,
+    )
+
+    monkeypatch.setattr(app_module, "store", local_store)
+    monkeypatch.setattr(
+        ports,
+        "check_port_availability",
+        lambda p, b, proto="tcp", store=None: {"free": True, "used_by": ""},
+    )
+
+    client = TestClient(app_module.app)
+    res = client.post(
+        "/api/apps/custom:remote1/port?apply=true",
+        json={"host_port": 8081},
+    )
+    assert res.status_code == 200
+    assert res.json()["new_port"] == 8081
+    assert res.json()["bind"] == "10.0.0.5"
+
+    saved = local_store.get_custom_app("remote1")
+    assert saved["port"] == 8081
+    assert saved["host"] == "10.0.0.5"
+
