@@ -7,9 +7,11 @@ import json
 import logging
 import os
 import queue
+import smtplib
 import socket
 import threading
 import time
+from email.message import EmailMessage
 from typing import Any, Dict, List, Optional, Set, Tuple
 import urllib.error
 import urllib.parse
@@ -191,15 +193,103 @@ def send_webhook_sync(
     return False, last_err
 
 
+def is_quiet_hours(store: Store, now_dt: Optional[datetime] = None) -> bool:
+    """Return True if quiet hours are enabled and current local HH:MM falls in [start, end)."""
+    if store.get_setting("quiet_hours_enabled", "false").lower() != "true":
+        return False
+    start_str = store.get_setting("quiet_hours_start", "22:00").strip()
+    end_str = store.get_setting("quiet_hours_end", "07:00").strip()
+    try:
+        sh, sm = (int(x) for x in start_str.split(":", 1))
+        eh, em = (int(x) for x in end_str.split(":", 1))
+        start_min = sh * 60 + sm
+        end_min = eh * 60 + em
+    except Exception:
+        return False
+    if start_min == end_min:
+        return False
+    dt = now_dt or datetime.now()
+    cur_min = dt.hour * 60 + dt.minute
+    if start_min < end_min:
+        return start_min <= cur_min < end_min
+    return cur_min >= start_min or cur_min < end_min
+
+
+def is_app_alert_muted(store: Store, details: Optional[Dict[str, Any]]) -> bool:
+    """Return True if the event's app_id or container matches alerts_muted_apps."""
+    if not details:
+        return False
+    raw = store.get_setting("alerts_muted_apps", "").strip()
+    if not raw:
+        return False
+    muted = {x.strip().lower() for x in raw.split(",") if x.strip()}
+    for key in ("app_id", "container", "name"):
+        val = details.get(key)
+        if isinstance(val, str) and val.strip().lower() in muted:
+            return True
+    return False
+
+
+def send_email_sync(
+    cfg: Dict[str, str],
+    event_type: str,
+    message: str,
+    details: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, str]:
+    """Send an alert email via SMTP (STARTTLS on 587 or SSL on 465)."""
+    host = cfg.get("smtp_host", "").strip()
+    to_addr = cfg.get("smtp_to", "").strip()
+    from_addr = (cfg.get("smtp_from", "").strip() or cfg.get("smtp_user", "").strip() or "portly@localhost")
+    if not host or not to_addr:
+        return False, "SMTP host and recipient address are required"
+    try:
+        port = int(cfg.get("smtp_port", "587") or 587)
+    except ValueError:
+        port = 587
+    use_tls = cfg.get("smtp_tls", "true").lower() == "true"
+
+    msg = EmailMessage()
+    msg["Subject"] = f"[Portly] {event_type}: {message[:80]}"
+    msg["From"] = from_addr
+    msg["To"] = to_addr
+    body_lines = [message, "", f"Event: {event_type}"]
+    if details:
+        for k, v in details.items():
+            if v is not None:
+                body_lines.append(f"{k}: {v}")
+    msg.set_content("\n".join(body_lines))
+
+    try:
+        if port == 465 and use_tls:
+            with smtplib.SMTP_SSL(host, port, timeout=10) as server:
+                if cfg.get("smtp_user") and cfg.get("smtp_password"):
+                    server.login(cfg["smtp_user"], cfg["smtp_password"])
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=10) as server:
+                if use_tls:
+                    server.starttls()
+                if cfg.get("smtp_user") and cfg.get("smtp_password"):
+                    server.login(cfg["smtp_user"], cfg["smtp_password"])
+                server.send_message(msg)
+        return True, "Email sent"
+    except Exception as e:
+        return False, f"SMTP error: {e}"
+
+
 def dispatch_webhook_async(
     event_type: str,
     message: str,
     store: Store,
     details: Optional[Dict[str, Any]] = None
 ):
-    """Fires a webhook notification in a background daemon thread with cooldown gating."""
-    enabled = store.get_setting("webhook_enabled", "false").lower() == "true"
-    if not enabled:
+    """Fires configured webhook and/or email notifications in a background worker with cooldown & quiet-hours gating."""
+    webhook_enabled = store.get_setting("webhook_enabled", "false").lower() == "true"
+    smtp_enabled = store.get_setting("smtp_enabled", "false").lower() == "true"
+    if not webhook_enabled and not smtp_enabled:
+        return
+
+    if is_quiet_hours(store) or is_app_alert_muted(store, details):
         return
 
     configured_events = store.get_setting("webhook_events", "port_opened,port_closed,container_state,port_conflict")
@@ -207,8 +297,21 @@ def dispatch_webhook_async(
     if event_type not in allowed_list and "*" not in allowed_list:
         return
 
-    url = store.get_setting("webhook_url", "").strip()
-    if not url:
+    url = store.get_setting("webhook_url", "").strip() if webhook_enabled else ""
+    smtp_cfg = (
+        {
+            "smtp_host": store.get_setting("smtp_host", ""),
+            "smtp_port": store.get_setting("smtp_port", "587"),
+            "smtp_user": store.get_setting("smtp_user", ""),
+            "smtp_password": store.get_setting("smtp_password", ""),
+            "smtp_from": store.get_setting("smtp_from", ""),
+            "smtp_to": store.get_setting("smtp_to", ""),
+            "smtp_tls": store.get_setting("smtp_tls", "true"),
+        }
+        if smtp_enabled
+        else None
+    )
+    if not url and not (smtp_cfg and smtp_cfg["smtp_host"] and smtp_cfg["smtp_to"]):
         return
 
     # Cooldown check: prevent flapping events within 10 seconds
@@ -226,10 +329,16 @@ def dispatch_webhook_async(
     webhook_type = store.get_setting("webhook_type", "generic").strip()
 
     _ensure_webhook_worker()
-    try:
-        _webhook_queue.put_nowait((url, webhook_type, event_type, message, details))
-    except queue.Full:
-        logger.warning(f"Webhook queue full; dropping alert for {event_type}")
+    if url:
+        try:
+            _webhook_queue.put_nowait(("webhook", url, webhook_type, event_type, message, details))
+        except queue.Full:
+            logger.warning(f"Webhook queue full; dropping alert for {event_type}")
+    if smtp_cfg and smtp_cfg["smtp_host"] and smtp_cfg["smtp_to"]:
+        try:
+            _webhook_queue.put_nowait(("email", smtp_cfg, "smtp", event_type, message, details))
+        except queue.Full:
+            logger.warning(f"Alert queue full; dropping email for {event_type}")
 
 
 _webhook_queue: "queue.Queue" = queue.Queue(maxsize=200)
@@ -246,11 +355,19 @@ def _ensure_webhook_worker():
 
         def _loop():
             while True:
-                url, w_type, event_type, message, details = _webhook_queue.get()
+                item = _webhook_queue.get()
                 try:
-                    ok, res = send_webhook_sync(url, w_type, event_type, message, details)
+                    if len(item) == 6 and item[0] == "email":
+                        _, cfg, _, event_type, message, details = item
+                        ok, res = send_email_sync(cfg, event_type, message, details)
+                    elif len(item) == 6:
+                        _, url, w_type, event_type, message, details = item
+                        ok, res = send_webhook_sync(url, w_type, event_type, message, details)
+                    else:
+                        url, w_type, event_type, message, details = item
+                        ok, res = send_webhook_sync(url, w_type, event_type, message, details)
                     if not ok:
-                        logger.warning(f"Background webhook delivery failed for {event_type}: {res}")
+                        logger.warning(f"Background alert delivery failed for {event_type}: {res}")
                 except Exception as e:
                     logger.warning(f"Webhook worker error: {e}")
                 finally:

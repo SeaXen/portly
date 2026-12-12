@@ -76,3 +76,56 @@ def test_port_open_and_close(tmp_path):
     closed = [e for e in evts_close if e.get("type") == "port_closed"]
     assert len(closed) == 1
     assert "3000" in closed[0]["message"]
+
+
+def test_quiet_hours_and_muted_apps(tmp_path):
+    from datetime import datetime
+    s = Store(str(tmp_path / "test_notif_qh.db"))
+    s.set_setting("quiet_hours_enabled", "true")
+    s.set_setting("quiet_hours_start", "22:00")
+    s.set_setting("quiet_hours_end", "07:00")
+
+    assert notifications.is_quiet_hours(s, datetime(2026, 1, 1, 23, 30)) is True
+    assert notifications.is_quiet_hours(s, datetime(2026, 1, 1, 6, 45)) is True
+    assert notifications.is_quiet_hours(s, datetime(2026, 1, 1, 12, 0)) is False
+
+    s.set_setting("alerts_muted_apps", "redis, docker:watchtower:8080/tcp")
+    assert notifications.is_app_alert_muted(s, {"container": "redis"}) is True
+    assert notifications.is_app_alert_muted(s, {"app_id": "docker:watchtower:8080/tcp"}) is True
+    assert notifications.is_app_alert_muted(s, {"container": "nginx"}) is False
+
+
+def test_send_email_sync(monkeypatch):
+    import smtplib
+    sent = []
+
+    class _FakeSMTP:
+        def __init__(self, host, port, timeout=10):
+            self.host = host
+            self.port = port
+
+        def starttls(self):
+            pass
+
+        def login(self, user, pw):
+            pass
+
+        def send_message(self, msg):
+            sent.append(msg)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(smtplib, "SMTP", _FakeSMTP)
+    ok, msg = notifications.send_email_sync(
+        {"smtp_host": "smtp.example.com", "smtp_port": "587", "smtp_to": "ops@example.com", "smtp_tls": "true"},
+        "port_opened",
+        "Port 8080 opened",
+        {"port": 8080},
+    )
+    assert ok is True
+    assert len(sent) == 1
+    assert "[Portly] port_opened" in sent[0]["Subject"]

@@ -26,6 +26,8 @@ export function AuthGate({ children }: { children: (auth: AuthContextType) => Re
   const [authenticated, setAuthenticated] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [user, setUser] = useState<any>(null);
+  const [oidcEnabled, setOidcEnabled] = useState(false);
+  const [oidcProvider, setOidcProvider] = useState('SSO');
 
   const checkAuth = async () => {
     try {
@@ -33,6 +35,8 @@ export function AuthGate({ children }: { children: (auth: AuthContextType) => Re
       setNeedsSetup(res.needs_setup);
       setAuthenticated(res.authenticated);
       setUser(res.user || null);
+      setOidcEnabled(Boolean(res.oidc_enabled));
+      if (res.oidc_provider) setOidcProvider(res.oidc_provider);
     } catch (e) {
       console.error('Error checking auth state:', e);
       setAuthenticated(false);
@@ -107,6 +111,8 @@ export function AuthGate({ children }: { children: (auth: AuthContextType) => Re
     return (
       <Suspense fallback={null}>
         <LoginScreen
+          oidcEnabled={oidcEnabled}
+          oidcProvider={oidcProvider}
           onLoginSuccess={async (loggedUser) => {
             setUser(loggedUser);
             setAuthenticated(true);

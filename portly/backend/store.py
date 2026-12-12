@@ -199,7 +199,9 @@ class Store:
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'admin',
-                created_at REAL NOT NULL
+                created_at REAL NOT NULL,
+                totp_secret TEXT,
+                totp_enabled INTEGER NOT NULL DEFAULT 0
             );
             """)
 
@@ -256,6 +258,22 @@ class Store:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_events_type_id ON events(type, id DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_health_app_ts ON health_history(app_id, ts DESC);")
+
+            # long-term telemetry samples (hourly/periodic)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS telemetry_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                cpu_pct REAL NOT NULL,
+                mem_pct REAL NOT NULL,
+                disk_pct REAL NOT NULL,
+                net_down_bps REAL NOT NULL,
+                net_up_bps REAL NOT NULL,
+                containers_running INTEGER NOT NULL DEFAULT 0,
+                listening_count INTEGER NOT NULL DEFAULT 0
+            );
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_history_ts ON telemetry_history(ts);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_health_app_id ON health_history(app_id, id DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);")
@@ -452,6 +470,34 @@ class Store:
                 if "error" not in hh_cols:
                     conn.execute("ALTER TABLE health_history ADD COLUMN error TEXT DEFAULT '';")
                 conn.execute("PRAGMA user_version = 6;")
+                conn.commit()
+
+            if current_ver < 7:
+                cur = conn.execute("PRAGMA table_info(users);")
+                u_cols = [c["name"] for c in cur.fetchall()]
+                if "totp_secret" not in u_cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN totp_secret TEXT;")
+                if "totp_enabled" not in u_cols:
+                    conn.execute("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;")
+                conn.execute("PRAGMA user_version = 7;")
+                conn.commit()
+
+            if current_ver < 8:
+                conn.execute("""
+                CREATE TABLE IF NOT EXISTS telemetry_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    cpu_pct REAL NOT NULL,
+                    mem_pct REAL NOT NULL,
+                    disk_pct REAL NOT NULL,
+                    net_down_bps REAL NOT NULL,
+                    net_up_bps REAL NOT NULL,
+                    containers_running INTEGER NOT NULL DEFAULT 0,
+                    listening_count INTEGER NOT NULL DEFAULT 0
+                );
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_telemetry_history_ts ON telemetry_history(ts);")
+                conn.execute("PRAGMA user_version = 8;")
                 conn.commit()
 
     def set_custom_app_pid(self, app_id: str, pid, started):
@@ -1098,7 +1144,9 @@ class Store:
 
     def list_users(self) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
-            cur = conn.execute("SELECT id, username, role, created_at FROM users ORDER BY created_at ASC")
+            cur = conn.execute(
+                "SELECT id, username, role, created_at, COALESCE(totp_enabled, 0) AS totp_enabled FROM users ORDER BY created_at ASC"
+            )
             return [dict(r) for r in cur.fetchall()]
 
     def create_user(self, user_id: str, username: str, password_hash: str, role: str = "admin") -> Dict[str, Any]:
@@ -1125,6 +1173,14 @@ class Store:
     def update_user_role(self, user_id: str, role: str):
         with self._get_connection() as conn:
             conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+            conn.commit()
+
+    def set_user_totp(self, user_id: str, secret: Optional[str], enabled: bool):
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE users SET totp_secret = ?, totp_enabled = ? WHERE id = ?",
+                (secret, 1 if enabled else 0, user_id),
+            )
             conn.commit()
 
     # Sessions
@@ -1165,6 +1221,52 @@ class Store:
         with self._get_connection() as conn:
             conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
             conn.commit()
+
+    # Long-term telemetry history
+    def record_telemetry_sample(self, sample: Dict[str, Any], retention_days: int = 30) -> None:
+        ts = float(sample.get("ts") or time.time())
+        cutoff = ts - max(1, int(retention_days)) * 86400
+        with self._get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO telemetry_history
+                    (ts, cpu_pct, mem_pct, disk_pct, net_down_bps, net_up_bps, containers_running, listening_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    float(sample.get("cpu_pct", 0.0)),
+                    float(sample.get("mem_pct", 0.0)),
+                    float(sample.get("disk_pct", 0.0)),
+                    float(sample.get("net_down_bps", 0.0)),
+                    float(sample.get("net_up_bps", 0.0)),
+                    int(sample.get("containers_running", 0)),
+                    int(sample.get("listening_count", 0)),
+                ),
+            )
+            conn.execute("DELETE FROM telemetry_history WHERE ts < ?", (cutoff,))
+            conn.commit()
+
+    def get_latest_telemetry_ts(self) -> float:
+        with self._get_connection() as conn:
+            row = conn.execute("SELECT MAX(ts) AS max_ts FROM telemetry_history").fetchone()
+            return float(row["max_ts"]) if row and row["max_ts"] is not None else 0.0
+
+    def get_telemetry_history(self, hours: int = 24, limit: int = 720) -> List[Dict[str, Any]]:
+        cutoff = time.time() - max(1, int(hours)) * 3600
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT ts, cpu_pct, mem_pct, disk_pct, net_down_bps, net_up_bps,
+                       containers_running, listening_count
+                FROM telemetry_history
+                WHERE ts >= ?
+                ORDER BY ts ASC
+                LIMIT ?
+                """,
+                (cutoff, max(1, int(limit))),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     # Login lockout (DB-backed so all workers share the counter)
     def get_login_attempts(self, key: str, since: float) -> List[float]:

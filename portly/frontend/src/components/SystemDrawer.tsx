@@ -30,6 +30,22 @@ const SECTION_IDS: Record<string, string> = {
   listening: 'sys-overview',
 };
 
+function buildTrendPoints(values: number[]): string {
+  if (!values.length) return '0.0,20.0 60.0,20.0';
+  if (values.length === 1) {
+    const y = Math.max(2, Math.min(20, 20 - (values[0] / 100) * 18));
+    return `0.0,${y.toFixed(1)} 60.0,${y.toFixed(1)}`;
+  }
+  const maxVal = Math.max(100, ...values);
+  return values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * 60;
+      const y = Math.max(2, Math.min(20, 20 - (v / maxVal) * 18));
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
 export const SystemDrawer: React.FC<SystemDrawerProps> = ({
   onClose,
   defaultSection,
@@ -45,6 +61,10 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({
   const [pruning, setPruning] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showPruneConfirm, setShowPruneConfirm] = useState(false);
+  const [historyHours, setHistoryHours] = useState<24 | 168 | 720>(24);
+  const [historySamples, setHistorySamples] = useState<
+    Array<{ ts: number; cpu_pct: number; mem_pct: number; disk_pct: number; net_down_bps: number; net_up_bps: number }>
+  >([]);
 
   const fetchingRef = useRef(false);
   const didScrollRef = useRef(false);
@@ -76,6 +96,20 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({
       // Ignore if docker unavailable
     }
   }, []);
+
+  const loadHistory = useCallback(async (hours: number) => {
+    if (typeof api.getStatsHistory !== 'function') return;
+    try {
+      const res = await api.getStatsHistory(hours);
+      setHistorySamples(res.samples || []);
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHistory(historyHours);
+  }, [historyHours, loadHistory]);
 
   const loadAll = useCallback(async () => {
     if (fetchingRef.current) return;
@@ -223,6 +257,65 @@ export const SystemDrawer: React.FC<SystemDrawerProps> = ({
                   </div>
                 </div>
               )}
+
+              <div className="inspector-section" aria-label="Historical telemetry trends">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-2)' }}>
+                  <div className="inspector-section-title" style={{ marginBottom: 0 }}>Historical Trends</div>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    {([24, 168, 720] as const).map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        className={`btn-xs ${historyHours === h ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setHistoryHours(h)}
+                      >
+                        {h === 24 ? '24h' : h === 168 ? '7d' : '30d'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {historySamples.length === 0 ? (
+                  <div className="drawer-subtitle">
+                    Long-term samples are recorded every 15 minutes and retained in SQLite.
+                  </div>
+                ) : (
+                  <div className="system-drawer-grid">
+                    {[
+                      { label: 'CPU Avg', vals: historySamples.map((s) => s.cpu_pct), suffix: '%', stroke: 'var(--accent)' },
+                      { label: 'RAM Avg', vals: historySamples.map((s) => s.mem_pct), suffix: '%', stroke: 'var(--success)' },
+                      { label: 'Disk', vals: historySamples.map((s) => s.disk_pct), suffix: '%', stroke: 'var(--warning)' },
+                    ].map((series) => {
+                      const latest = series.vals[series.vals.length - 1] ?? 0;
+                      return (
+                        <div key={series.label} className="inspector-sparkline-card">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 'var(--space-1)' }}>
+                            <span className="inspector-stat-meta">{series.label}</span>
+                            <span className="mono-num" style={{ fontWeight: 600, color: 'var(--text)' }}>
+                              {latest.toFixed(1)}{series.suffix}
+                            </span>
+                          </div>
+                          <svg
+                            viewBox="0 0 60 22"
+                            preserveAspectRatio="none"
+                            className="inspector-sparkline-svg"
+                            role="img"
+                            aria-label={`${series.label} historical trend`}
+                          >
+                            <polyline
+                              points={buildTrendPoints(series.vals)}
+                              fill="none"
+                              stroke={series.stroke}
+                              strokeWidth="1.6"
+                              strokeLinejoin="round"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               <div id="sys-cpu" className="inspector-section">
                 <div className="inspector-section-title">CPU Load Per Core</div>

@@ -266,6 +266,23 @@ export const api = {
     return request('/system');
   },
 
+  async getStatsHistory(hours: number = 24): Promise<{
+    hours: number;
+    retention_days: number;
+    samples: Array<{
+      ts: number;
+      cpu_pct: number;
+      mem_pct: number;
+      disk_pct: number;
+      net_down_bps: number;
+      net_up_bps: number;
+      containers_running: number;
+      listening_count: number;
+    }>;
+  }> {
+    return request(`/stats/history?hours=${encodeURIComponent(String(hours))}`);
+  },
+
   async getEvents(): Promise<any[]> {
     return request('/events');
   },
@@ -344,15 +361,51 @@ export const api = {
     return request('/import', { method: 'POST', body: JSON.stringify(backup) });
   },
 
+  async listScheduledBackups(): Promise<{
+    interval_hours: string;
+    keep: string;
+    files: Array<{ name: string; size_bytes: number; mtime: number }>;
+  }> {
+    return request('/backups');
+  },
+
+  scheduledBackupDownloadUrl(filename: string): string {
+    return `${API_BASE}/backups/${encodeURIComponent(filename)}`;
+  },
+
   // Auth
-  async getAuthMe(): Promise<{ authenticated: boolean; user?: any; needs_setup: boolean }> {
+  async getAuthMe(): Promise<{
+    authenticated: boolean;
+    user?: any;
+    needs_setup: boolean;
+    oidc_enabled?: boolean;
+    oidc_provider?: string;
+  }> {
     return request('/auth/me');
   },
 
-  async login(credentials: { username: string; password: string }): Promise<any> {
+  async login(credentials: { username: string; password: string; totp_code?: string }): Promise<any> {
     return request('/auth/login', {
       method: 'POST',
       body: JSON.stringify(credentials),
+    });
+  },
+
+  async setupTotp(): Promise<{ secret: string; otpauth_uri: string }> {
+    return request('/auth/totp/setup', { method: 'POST' });
+  },
+
+  async enableTotp(payload: { code: string; password: string }): Promise<{ status: string; totp_enabled: boolean }> {
+    return request('/auth/totp/enable', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async disableTotp(payload: { password: string; code?: string }): Promise<{ status: string; totp_enabled: boolean }> {
+    return request('/auth/totp/disable', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 
@@ -445,6 +498,21 @@ export const api = {
   // Webhook Test
   async testWebhook(data: { url?: string; type?: string; event?: string } = {}): Promise<{ status: string; message: string; url: string; type: string }> {
     return request('/settings/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async testEmailAlert(data: {
+    smtp_host?: string;
+    smtp_port?: string | number;
+    smtp_user?: string;
+    smtp_password?: string;
+    smtp_from?: string;
+    smtp_to?: string;
+    smtp_tls?: boolean;
+  } = {}): Promise<{ status: string; message: string }> {
+    return request('/alerts/test-email', {
       method: 'POST',
       body: JSON.stringify(data),
     });

@@ -108,10 +108,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const groups = useMemo(() => {
     const base = groupApps(filteredByChip, { showSystemPorts: showSys });
     if (!recentOnly) return base;
-    let recentIds: string[] = [];
+    let recentIds: string[];
     try {
-      recentIds = JSON.parse(localStorage.getItem('portly.recent') || '[]');
-      if (!Array.isArray(recentIds)) recentIds = [];
+      const parsed = JSON.parse(localStorage.getItem('portly.recent') || '[]');
+      recentIds = Array.isArray(parsed) ? parsed : [];
     } catch {
       recentIds = [];
     }

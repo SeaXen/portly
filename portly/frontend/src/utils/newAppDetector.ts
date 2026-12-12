@@ -14,10 +14,10 @@ export function pickUnseenOpenedApp(
 ): AppItem | null {
   if (!events.length || !apps.length) return null;
 
-  let seen: string[] = [];
+  let seen: string[];
   try {
-    seen = JSON.parse(sessionStorage.getItem(SEEN_NEW_KEY) || '[]');
-    if (!Array.isArray(seen)) seen = [];
+    const parsed = JSON.parse(sessionStorage.getItem(SEEN_NEW_KEY) || '[]');
+    seen = Array.isArray(parsed) ? parsed : [];
   } catch {
     seen = [];
   }

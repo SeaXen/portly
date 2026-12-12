@@ -1,13 +1,16 @@
 """Authentication, role management, session validation, and security rate limiting."""
 
+import base64
 import hashlib
 import hmac
 import logging
 import os
 import secrets
+import struct
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import bcrypt
 
@@ -289,6 +292,7 @@ def validate_session(token: Optional[str]) -> Optional[Dict[str, Any]]:
         if user:
             sess["role"] = user["role"]
             sess["username"] = user["username"]
+            sess["totp_enabled"] = bool(user.get("totp_enabled"))
     except Exception:
         pass
     now_mono = time.monotonic()
@@ -331,6 +335,15 @@ def revoke_user_sessions(user_id: str):
     revoke_all_sessions(user_id)
 
 
+def invalidate_session_cache():
+    """Clear the in-memory session cache so updated user attributes take effect immediately."""
+    global _cache_epoch
+    with _auth_lock:
+        _sessions.clear()
+        _session_cache_ts.clear()
+        _cache_epoch += 1
+
+
 def prune_expired_sessions():
     global _cache_epoch
     now = time.time()
@@ -344,6 +357,48 @@ def prune_expired_sessions():
         _get_store().prune_expired_sessions()
     except Exception:
         pass
+
+
+def generate_totp_secret() -> str:
+    """Generate a 160-bit Base32 secret (no padding) for RFC 6238 TOTP."""
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def totp_provisioning_uri(username: str, secret: str, issuer: str = "Portly") -> str:
+    """Return an otpauth:// URI compatible with standard authenticator apps."""
+    label = quote(f"{issuer}:{username}", safe=":")
+    return f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer)}&algorithm=SHA1&digits=6&period=30"
+
+
+def _totp_at(secret: str, counter: int) -> str:
+    padded = secret.strip().upper().replace(" ", "")
+    padded += "=" * (-len(padded) % 8)
+    key = base64.b32decode(padded, casefold=True)
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return f"{code_int % 1_000_000:06d}"
+
+
+def verify_totp_code(secret: str, code: str, window: int = 1, now: Optional[float] = None) -> bool:
+    """Verify a 6-digit TOTP code within +/- window 30s steps using constant-time compare."""
+    if not secret or not code:
+        return False
+    cleaned = code.strip().replace(" ", "")
+    if len(cleaned) != 6 or not cleaned.isdigit():
+        return False
+    ts = time.time() if now is None else now
+    counter = int(ts // 30)
+    matched = False
+    try:
+        for offset in range(-window, window + 1):
+            expected = _totp_at(secret, counter + offset)
+            if hmac.compare_digest(cleaned, expected):
+                matched = True
+    except Exception:
+        return False
+    return matched
 
 
 class AuthManager:

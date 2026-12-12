@@ -31,6 +31,12 @@ export function UserManagementDrawer({ isOpen, onClose, currentUser, readOnly = 
   const [passwordTarget, setPasswordTarget] = useState<User | null>(null);
   const [newPwVal, setNewPwVal] = useState('');
 
+  const [totpEnabled, setTotpEnabled] = useState<boolean>(Boolean(currentUser?.totp_enabled));
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpPassword, setTotpPassword] = useState('');
+  const [totpBusy, setTotpBusy] = useState(false);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
@@ -53,6 +59,67 @@ export function UserManagementDrawer({ isOpen, onClose, currentUser, readOnly = 
       void loadData();
     }
   }, [isOpen, loadData]);
+
+  useEffect(() => {
+    setTotpEnabled(Boolean(currentUser?.totp_enabled));
+  }, [currentUser?.totp_enabled]);
+
+  const handleStartTotpSetup = async () => {
+    setTotpBusy(true);
+    try {
+      const res = await api.setupTotp();
+      setTotpSetup(res);
+      setTotpCode('');
+      setTotpPassword('');
+    } catch (e: any) {
+      error(e.message || 'Failed to start 2FA setup');
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const handleEnableTotp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpCode.trim() || !totpPassword) {
+      error('Enter your current password and the 6-digit authenticator code.');
+      return;
+    }
+    setTotpBusy(true);
+    try {
+      await api.enableTotp({ code: totpCode.trim(), password: totpPassword });
+      setTotpEnabled(true);
+      setTotpSetup(null);
+      setTotpCode('');
+      setTotpPassword('');
+      success('Two-factor authentication enabled.');
+      void loadData();
+    } catch (e: any) {
+      error(e.message || 'Failed to enable 2FA');
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
+  const handleDisableTotp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpCode.trim() || !totpPassword) {
+      error('Enter your current password and 2FA code to disable 2FA.');
+      return;
+    }
+    setTotpBusy(true);
+    try {
+      await api.disableTotp({ password: totpPassword, code: totpCode.trim() });
+      setTotpEnabled(false);
+      setTotpCode('');
+      setTotpPassword('');
+      success('Two-factor authentication disabled.');
+      void loadData();
+    } catch (e: any) {
+      error(e.message || 'Failed to disable 2FA');
+    } finally {
+      setTotpBusy(false);
+    }
+  };
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -243,6 +310,83 @@ export function UserManagementDrawer({ isOpen, onClose, currentUser, readOnly = 
                         );
                       })}
                     </div>
+                  )}
+                </div>
+
+                <div className="inspector-section">
+                  <h3 className="inspector-section-title" style={{ marginBottom: 'var(--space-2)' }}>
+                    Two-Factor Authentication (2FA)
+                  </h3>
+                  <p className="drawer-subtitle" style={{ marginBottom: 'var(--space-3)' }}>
+                    {totpEnabled
+                      ? '2FA is active on your account.'
+                      : 'Protect your account with an authenticator app (TOTP).'}
+                  </p>
+                  {!totpEnabled && !totpSetup && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      disabled={totpBusy}
+                      onClick={handleStartTotpSetup}
+                    >
+                      Set up 2FA
+                    </button>
+                  )}
+                  {!totpEnabled && totpSetup && (
+                    <form onSubmit={handleEnableTotp} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                      <div className="drawer-subtitle">
+                        Add this secret key to your authenticator app: <code>{totpSetup.secret}</code>
+                      </div>
+                      <input
+                        type="password"
+                        className="input"
+                        placeholder="Current password"
+                        value={totpPassword}
+                        onChange={(e) => setTotpPassword(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        className="input"
+                        placeholder="6-digit code"
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value)}
+                      />
+                      <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                        <button type="submit" className="btn-primary btn-sm" disabled={totpBusy}>
+                          Verify & Enable 2FA
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => setTotpSetup(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                  {totpEnabled && (
+                    <form onSubmit={handleDisableTotp} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                      <input
+                        type="password"
+                        className="input"
+                        placeholder="Current password"
+                        value={totpPassword}
+                        onChange={(e) => setTotpPassword(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        className="input"
+                        placeholder="6-digit code"
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value)}
+                      />
+                      <button type="submit" className="btn-danger btn-sm" disabled={totpBusy}>
+                        Disable 2FA
+                      </button>
+                    </form>
                   )}
                 </div>
 

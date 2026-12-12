@@ -161,7 +161,12 @@ def collect_snapshot(containers_running: int = 0, listening_count: int = 0, conf
     return entry
 
 
-def get_current_stats(containers_running: int = 0, listening_count: int = 0, conflict_count: int = 0) -> Dict[str, Any]:
+def get_current_stats(
+    containers_running: int = 0,
+    listening_count: int = 0,
+    conflict_count: int = 0,
+    include_history: bool = True,
+) -> Dict[str, Any]:
     with _lock:
         if not _history:
             collect_snapshot(containers_running, listening_count, conflict_count)
@@ -178,7 +183,7 @@ def get_current_stats(containers_running: int = 0, listening_count: int = 0, con
 
     conflict_label = f"{conflict_count} conflict" if conflict_count == 1 else (f"{conflict_count} conflicts" if conflict_count > 1 else "no conflicts")
 
-    return {
+    result = {
         "cpu": {
             "label": "CPU",
             "value": f"{latest['cpu_pct']}%",
@@ -235,6 +240,10 @@ def get_current_stats(containers_running: int = 0, listening_count: int = 0, con
         },
         "ts": latest["ts"],
     }
+    if not include_history:
+        for key in ("cpu", "memory", "disk", "network", "containers", "listening"):
+            result[key].pop("history", None)
+    return result
 
 
 def get_detailed_system_stats() -> Dict[str, Any]:

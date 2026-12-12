@@ -82,6 +82,14 @@ And point `DOCKER_HOST=tcp://127.0.0.1:2375` in Portly's environment.
 | `PORTLY_CORS_ORIGINS` | derived | Explicit CORS origin allow-list (overrides derivation). |
 | `PORTLY_COOKIE_SECURE` | unset | `1` forces the Secure flag on session cookies (HTTPS deployments). |
 | `PORTLY_METRICS_TOKEN` | unset | Bearer/query token for `/api/metrics` scraping. Prefer the `Authorization: Bearer` header; query strings leak into proxy logs. |
+| `PORTLY_BACKUP_INTERVAL_HOURS` | `0` (off) | Write a secret-masked JSON backup to `<data dir>/backups/` every N hours (checked every 5 min). |
+| `PORTLY_BACKUP_KEEP` | `7` | How many scheduled backups to keep. |
+| `PORTLY_OIDC_ISSUER` | unset | OpenID Connect issuer URL (enables SSO login when set with client ID and secret). |
+| `PORTLY_OIDC_CLIENT_ID` | unset | OIDC client ID. |
+| `PORTLY_OIDC_CLIENT_SECRET` | unset | OIDC client secret. |
+| `PORTLY_OIDC_REDIRECT_URI` | auto | Override OIDC callback URL (defaults to `<scheme>://<host>/api/auth/oidc/callback`). |
+| `PORTLY_OIDC_AUTO_PROVISION` | `false` | Auto-create OIDC users with role `viewer` or `admin` if not already in Portly. |
+| `PORTLY_OIDC_PROVIDER_NAME` | `SSO` | Label shown on the OIDC login button. |
 | `PORTLY_LOG_DIRS` | unset | Extra directories allowed for custom-app log files. |
 | `PORTLY_HOSTFS` | unset | Host root mount inside Docker (e.g. `/hostfs`) for accurate disk stats. |
 | `PORTLY_ALLOW_INSECURE_BIND` | `false` | `1` skips the setup-token requirement on non-loopback binds — trusted single-user machines only. |

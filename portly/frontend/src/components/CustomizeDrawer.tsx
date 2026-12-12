@@ -118,8 +118,22 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
   );
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookFeedback, setWebhookFeedback] = useState<string | null>(null);
+  const [smtpEnabled, setSmtpEnabled] = useState(false);
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState('587');
+  const [smtpUser, setSmtpUser] = useState('');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [smtpTo, setSmtpTo] = useState('');
+  const [smtpTls, setSmtpTls] = useState(true);
+  const [testingEmail, setTestingEmail] = useState(false);
+  const [quietEnabled, setQuietEnabled] = useState(false);
+  const [quietStart, setQuietStart] = useState('22:00');
+  const [quietEnd, setQuietEnd] = useState('07:00');
+  const [mutedApps, setMutedApps] = useState('');
   const [extraSysPorts, setExtraSysPorts] = useState('');
   const [dataFeedback, setDataFeedback] = useState<string | null>(null);
+  const [scheduledBackups, setScheduledBackups] = useState<Array<{ name: string; size_bytes: number; mtime: number }>>([]);
+  const [backupInterval, setBackupInterval] = useState('0');
   const { success } = useToast();
 
   useEffect(() => {
@@ -132,10 +146,30 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
         if (s.webhook_url) setWebhookUrl(s.webhook_url);
         if (s.webhook_type) setWebhookType(s.webhook_type);
         if (s.webhook_events) setWebhookEvents(s.webhook_events);
+        if (s.smtp_enabled !== undefined) setSmtpEnabled(s.smtp_enabled.toLowerCase() === 'true');
+        if (s.smtp_host) setSmtpHost(s.smtp_host);
+        if (s.smtp_port) setSmtpPort(s.smtp_port);
+        if (s.smtp_user) setSmtpUser(s.smtp_user);
+        if (s.smtp_password) setSmtpPassword(s.smtp_password);
+        if (s.smtp_to) setSmtpTo(s.smtp_to);
+        if (s.smtp_tls !== undefined) setSmtpTls(s.smtp_tls.toLowerCase() === 'true');
+        if (s.quiet_hours_enabled !== undefined) setQuietEnabled(s.quiet_hours_enabled.toLowerCase() === 'true');
+        if (s.quiet_hours_start) setQuietStart(s.quiet_hours_start);
+        if (s.quiet_hours_end) setQuietEnd(s.quiet_hours_end);
+        if (s.alerts_muted_apps !== undefined) setMutedApps(s.alerts_muted_apps);
         if (s.system_ports_extra !== undefined) setExtraSysPorts(s.system_ports_extra);
       })
       .catch(() => {});
-  }, []);
+    if (!readOnly && typeof api.listScheduledBackups === 'function') {
+      api
+        .listScheduledBackups()
+        .then((res) => {
+          setScheduledBackups(res.files || []);
+          setBackupInterval(res.interval_hours || '0');
+        })
+        .catch(() => {});
+    }
+  }, [readOnly]);
 
   const handleSaveExtraSystemPorts = async () => {
     if (readOnly) return;
@@ -189,11 +223,43 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
         webhook_url: webhookUrl,
         webhook_type: webhookType,
         webhook_events: webhookEvents,
+        smtp_enabled: String(smtpEnabled),
+        smtp_host: smtpHost.trim(),
+        smtp_port: smtpPort.trim() || '587',
+        smtp_user: smtpUser.trim(),
+        ...(smtpPassword && smtpPassword !== '********' ? { smtp_password: smtpPassword } : {}),
+        smtp_to: smtpTo.trim(),
+        smtp_tls: String(smtpTls),
+        quiet_hours_enabled: String(quietEnabled),
+        quiet_hours_start: quietStart,
+        quiet_hours_end: quietEnd,
+        alerts_muted_apps: mutedApps.trim(),
       });
-      setWebhookFeedback('Webhook settings saved successfully!');
+      setWebhookFeedback('Alert settings saved successfully!');
       setTimeout(() => setWebhookFeedback(null), 3500);
     } catch (e: any) {
       setWebhookFeedback(`Save error: ${e.message}`);
+    }
+  };
+
+  const handleTestEmail = async () => {
+    if (readOnly) return;
+    setTestingEmail(true);
+    setWebhookFeedback(null);
+    try {
+      const res = await api.testEmailAlert({
+        smtp_host: smtpHost.trim(),
+        smtp_port: smtpPort.trim() || '587',
+        smtp_user: smtpUser.trim(),
+        smtp_password: smtpPassword,
+        smtp_to: smtpTo.trim(),
+        smtp_tls: smtpTls,
+      });
+      setWebhookFeedback(res.message || 'Test email sent!');
+    } catch (e: any) {
+      setWebhookFeedback(`Email test error: ${e.message}`);
+    } finally {
+      setTestingEmail(false);
     }
   };
 
@@ -706,10 +772,129 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
                 />
               </div>
 
+              <div className="inspector-section-header" style={{ marginTop: 'var(--space-2)' }}>
+                <div className="inspector-section-title">Email Alerts (SMTP)</div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--text-sm)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={smtpEnabled}
+                    onChange={(e) => setSmtpEnabled(e.target.checked)}
+                    disabled={readOnly}
+                    className="checkbox"
+                  />
+                  Enabled
+                </label>
+              </div>
+              {smtpEnabled && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 'var(--space-2)' }}>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="SMTP host (e.g. smtp.gmail.com)"
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHost(e.target.value)}
+                    disabled={readOnly}
+                  />
+                  <input
+                    type="number"
+                    className="input"
+                    placeholder="587"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(e.target.value)}
+                    disabled={readOnly}
+                  />
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="SMTP user (optional)"
+                    value={smtpUser}
+                    onChange={(e) => setSmtpUser(e.target.value)}
+                    disabled={readOnly}
+                  />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)' }}>
+                    <input
+                      type="checkbox"
+                      checked={smtpTls}
+                      onChange={(e) => setSmtpTls(e.target.checked)}
+                      disabled={readOnly}
+                      className="checkbox"
+                    />
+                    TLS
+                  </label>
+                  <input
+                    type="password"
+                    className="input"
+                    placeholder="SMTP password"
+                    value={smtpPassword}
+                    onChange={(e) => setSmtpPassword(e.target.value)}
+                    disabled={readOnly}
+                  />
+                  <input
+                    type="email"
+                    className="input"
+                    placeholder="Recipient (to@example.com)"
+                    value={smtpTo}
+                    onChange={(e) => setSmtpTo(e.target.value)}
+                    disabled={readOnly}
+                  />
+                </div>
+              )}
+
+              <div className="inspector-section-header" style={{ marginTop: 'var(--space-2)' }}>
+                <div className="inspector-section-title">Quiet Hours &amp; Muted Apps</div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--text-sm)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={quietEnabled}
+                    onChange={(e) => setQuietEnabled(e.target.checked)}
+                    disabled={readOnly}
+                    className="checkbox"
+                  />
+                  Quiet Hours
+                </label>
+              </div>
+              {quietEnabled && (
+                <div style={{ display: 'flex', gap: 'var(--space-2)', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="22:00"
+                    value={quietStart}
+                    onChange={(e) => setQuietStart(e.target.value)}
+                    disabled={readOnly}
+                    style={{ maxWidth: 90 }}
+                  />
+                  <span className="drawer-subtitle">to</span>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="07:00"
+                    value={quietEnd}
+                    onChange={(e) => setQuietEnd(e.target.value)}
+                    disabled={readOnly}
+                    style={{ maxWidth: 90 }}
+                  />
+                </div>
+              )}
+              <div className="field-group">
+                <label htmlFor="alerts-muted-apps" className="field-label">
+                  Muted Apps / Containers (comma-separated)
+                </label>
+                <input
+                  id="alerts-muted-apps"
+                  type="text"
+                  className="input"
+                  placeholder="e.g. redis, watchtower"
+                  value={mutedApps}
+                  onChange={(e) => setMutedApps(e.target.value)}
+                  disabled={readOnly}
+                />
+              </div>
+
               {webhookFeedback && <div className="inspector-banner is-info">{webhookFeedback}</div>}
 
               {!readOnly && (
-                <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                <div style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     className="btn-secondary btn-sm"
@@ -719,6 +904,17 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
                   >
                     {testingWebhook ? 'Sending…' : 'Test Alert'}
                   </button>
+                  {smtpEnabled && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={handleTestEmail}
+                      disabled={testingEmail}
+                    >
+                      {testingEmail ? 'Sending…' : 'Test Email'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-primary btn-sm"
@@ -761,6 +957,30 @@ export const CustomizeDrawer: React.FC<CustomizeDrawerProps> = ({
                 </label>
               )}
             </div>
+            {!readOnly && (
+              <div style={{ marginTop: 'var(--space-3)' }}>
+                <div className="drawer-subtitle" style={{ marginBottom: 4 }}>
+                  Scheduled Backups: {Number(backupInterval) > 0 ? `Every ${backupInterval}h` : 'Disabled (set PORTLY_BACKUP_INTERVAL_HOURS)'}
+                </div>
+                {scheduledBackups.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {scheduledBackups.slice(0, 5).map((b) => (
+                      <div key={b.name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 'var(--text-xs)' }}>
+                        <span className="mono-num">{b.name}</span>
+                        <a
+                          href={api.scheduledBackupDownloadUrl(b.name)}
+                          download={b.name}
+                          className="btn-secondary btn-xs"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          Download
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

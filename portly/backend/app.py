@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Header, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
@@ -39,7 +39,7 @@ from portly.backend.discovery.docker_src import (
 from portly.backend.discovery.host import discover_host_ports
 from portly.backend.discovery.merge import merge_discovered_apps, update_tls_cache
 from portly.backend.health import _is_safe_health_host, check_app_health, unbracket_host
-from portly.backend.notifications import detect_changes, send_webhook_sync
+from portly.backend.notifications import detect_changes, send_email_sync, send_webhook_sync
 from portly.backend.ports import check_port_availability, check_preflight_collisions, plan_port_change, suggest_free_ports
 from portly.backend.stats import collect_snapshot, get_current_stats, get_detailed_system_stats
 from portly.backend.store import Store, DEFAULT_DATA_DIR
@@ -59,6 +59,8 @@ _last_scan_time: float = 0.0
 _sse_subscribers: List[asyncio.Queue] = []
 _last_sse_snapshot_key: Optional[str] = None
 _last_sse_structural_key: Optional[str] = None
+_last_sse_stats_key: Optional[str] = None
+_last_sse_app_metrics_key: Optional[str] = None
 _scan_lock = asyncio.Lock()
 _refresh_seq = 0
 _refresh_done_seq = 0
@@ -269,8 +271,24 @@ def _auto_relock_safe_mode_if_expired() -> bool:
     return False
 
 
+def _sse_stats_fingerprint(stats: Dict[str, Any]) -> str:
+    """Digest host stats excluding volatile timestamp and history arrays."""
+    clean = {}
+    for k, v in stats.items():
+        if k == "ts":
+            continue
+        if isinstance(v, dict):
+            sub = dict(v)
+            sub.pop("history", None)
+            clean[k] = sub
+        else:
+            clean[k] = v
+    return json.dumps(clean, sort_keys=True, default=str)
+
+
 async def refresh_discovery():
-    global _cached_apps, _cached_conflicts, _last_scan_time, _refresh_seq, _refresh_done_seq, _last_sse_structural_key
+    global _cached_apps, _cached_conflicts, _last_scan_time, _refresh_seq, _refresh_done_seq
+    global _last_sse_structural_key, _last_sse_stats_key, _last_sse_app_metrics_key
     # Coalesce trigger bursts: waiters whose trigger is already covered by a
     # completed rebuild skip their own full merge (no sequential stampede).
     _refresh_seq += 1
@@ -297,14 +315,8 @@ async def refresh_discovery():
         )
 
         # Split SSE broadcasts: emit `snapshot` only on structural changes (or events),
-        # otherwise emit lightweight 3s `stats` telemetry ticks.
+        # otherwise emit lightweight `stats` telemetry ticks (skipping identical idle ticks).
         if _sse_subscribers:
-            stats = await asyncio.to_thread(
-                get_current_stats,
-                containers_running=docker_running,
-                listening_count=len(apps),
-                conflict_count=len(conflicts),
-            )
             docker_avail, docker_err = await asyncio.to_thread(is_docker_available)
 
             safe_apps = [redact_app_for_summary(a) for a in _cached_apps]
@@ -312,10 +324,22 @@ async def refresh_discovery():
             apps_changed = bool(events) or structural_key != _last_sse_structural_key
             _last_sse_structural_key = structural_key
 
+            stats = await asyncio.to_thread(
+                get_current_stats,
+                containers_running=docker_running,
+                listening_count=len(apps),
+                conflict_count=len(conflicts),
+                include_history=apps_changed,
+            )
+
             safe_mode_fields = await asyncio.to_thread(_safe_mode_sse_fields)
             app_metrics = _build_app_metrics(safe_apps)
+            stats_key = _sse_stats_fingerprint(stats)
+            metrics_key = json.dumps(app_metrics, sort_keys=True, default=str)
 
             if apps_changed:
+                _last_sse_stats_key = stats_key
+                _last_sse_app_metrics_key = metrics_key
                 msg: Dict[str, Any] = {
                     "type": "snapshot",
                     "apps": safe_apps,
@@ -331,7 +355,10 @@ async def refresh_discovery():
                 }
                 if events:
                     msg["events_latest_ts"] = max(float(e.get("ts") or 0.0) for e in events) or time.time()
-            else:
+                _broadcast_sse_message(msg)
+            elif stats_key != _last_sse_stats_key or metrics_key != _last_sse_app_metrics_key:
+                _last_sse_stats_key = stats_key
+                _last_sse_app_metrics_key = metrics_key
                 msg = {
                     "type": "stats",
                     "stats": stats,
@@ -339,7 +366,7 @@ async def refresh_discovery():
                     "app_metrics": app_metrics,
                     **safe_mode_fields,
                 }
-            _broadcast_sse_message(msg)
+                _broadcast_sse_message(msg)
         _refresh_done_seq = covered_seq
 
 
@@ -382,9 +409,76 @@ def mask_sensitive_env(env_dict: Dict[str, Any]) -> Dict[str, str]:
     return masked
 
 
+def _write_scheduled_backup() -> Optional[str]:
+    """Write a secret-masked JSON backup if PORTLY_BACKUP_INTERVAL_HOURS elapsed; keep newest N."""
+    try:
+        hours = float(os.getenv("PORTLY_BACKUP_INTERVAL_HOURS", "0"))
+        keep = max(1, int(os.getenv("PORTLY_BACKUP_KEEP", "7")))
+    except ValueError:
+        return None
+    if hours <= 0:
+        return None
+    bdir = os.path.join(os.path.dirname(store.db_path), "backups")
+    os.makedirs(bdir, exist_ok=True)
+    files = sorted(f for f in os.listdir(bdir) if f.startswith("portly-backup-") and f.endswith(".json"))
+    if files and time.time() - os.path.getmtime(os.path.join(bdir, files[-1])) < hours * 3600:
+        return None
+    settings = store.get_settings()
+    if settings.get("webhook_url"):
+        settings["webhook_url"] = "https://********"
+    if settings.get("smtp_password"):
+        settings["smtp_password"] = "********"
+    masked = [
+        {**ca, **{k: {x: "********" for x in ca[k]} for k in ("env", "custom_headers") if isinstance(ca.get(k), dict)}}
+        for ca in store.get_custom_apps()
+    ]
+    data = {
+        "categories": store.get_categories(), "rules": store.get_rules(), "custom_apps": masked,
+        "views": store.get_views(), "app_overrides": store.get_all_app_overrides(), "settings": settings,
+        "port_reservations": store.get_port_reservations(), "compose_stacks": store.get_compose_stacks(),
+    }
+    path = os.path.join(bdir, time.strftime("portly-backup-%Y%m%d-%H%M%S.json"))
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.chmod(path, 0o600)
+    for old in sorted(set(files + [os.path.basename(path)]))[:-keep]:
+        os.remove(os.path.join(bdir, old))
+    store.log_event("backup_scheduled", f"Scheduled backup written: {os.path.basename(path)}", actor="system")
+    return path
+
+
+def _record_periodic_telemetry_if_due() -> None:
+    """Persist a periodic host telemetry sample to SQLite if >=15 min since last sample."""
+    now = time.time()
+    latest_ts = store.get_latest_telemetry_ts()
+    if (now - latest_ts) < 900:
+        return
+    try:
+        retention_days = max(1, min(365, int(store.get_setting("telemetry_retention_days", "30"))))
+    except (ValueError, TypeError):
+        retention_days = 30
+    docker_running = sum(1 for a in _cached_apps if a.get("source") == "docker" and a.get("status") == "up")
+    snap = collect_snapshot(
+        containers_running=docker_running,
+        listening_count=len(_cached_apps),
+        conflict_count=len(_cached_conflicts),
+    )
+    store.record_telemetry_sample(snap, retention_days=retention_days)
+
+
 async def _background_maintenance_step(maintenance_tick: int) -> None:
     """Run one periodic safe-mode relock and DB retention maintenance pass."""
     await asyncio.to_thread(_auto_relock_safe_mode_if_expired)
+
+    if maintenance_tick % 60 == 0:
+        try:
+            await asyncio.to_thread(_write_scheduled_backup)
+        except Exception as e:
+            logger.warning(f"Scheduled backup failed: {e}")
+        try:
+            await asyncio.to_thread(_record_periodic_telemetry_if_due)
+        except Exception as e:
+            logger.debug(f"Periodic telemetry sample skipped: {e}")
 
     # Expired session and event pruning (every 5 minutes = 60 ticks * 5s)
     if maintenance_tick % 60 == 0:
@@ -1007,6 +1101,17 @@ class ViewModel(BaseModel):
 class LoginModel(BaseModel):
     username: str
     password: str
+    totp_code: Optional[str] = None
+
+
+class TotpVerifyModel(BaseModel):
+    code: str
+    password: str
+
+
+class TotpDisableModel(BaseModel):
+    password: str
+    code: Optional[str] = None
 
 
 class SetupModel(BaseModel):
@@ -2463,6 +2568,25 @@ async def get_stats_endpoint(user: Dict[str, Any] = Depends(require_auth)):
     )
 
 
+@app.get("/api/stats/history")
+async def get_stats_history_endpoint(
+    hours: int = Query(24, ge=1, le=720),
+    user: Dict[str, Any] = Depends(require_auth),
+):
+    def _read():
+        try:
+            retention_days = max(1, min(365, int(store.get_setting("telemetry_retention_days", "30"))))
+        except (ValueError, TypeError):
+            retention_days = 30
+        return {
+            "hours": hours,
+            "retention_days": retention_days,
+            "samples": store.get_telemetry_history(hours=hours),
+        }
+
+    return await asyncio.to_thread(_read)
+
+
 @app.get("/api/metrics")
 async def prometheus_metrics_endpoint(
     request: Request,
@@ -2651,11 +2775,17 @@ ALLOWED_SETTINGS_KEYS = {
     "public_host", "webhook_url", "webhook_type", "webhook_events", "webhook_enabled",
     "theme", "layout", "default_view", "accent", "density", "notify_new_ports",
     "show_system_ports", "system_ports_extra", "kiosk_auto_cycle",
+    "telemetry_retention_days",
+    "smtp_enabled", "smtp_host", "smtp_port", "smtp_user", "smtp_password",
+    "smtp_from", "smtp_to", "smtp_tls",
+    "quiet_hours_enabled", "quiet_hours_start", "quiet_hours_end",
+    "alerts_muted_apps",
 }
 
 BOOL_SETTINGS_KEYS = {
     "auto_refresh", "safe_mode", "webhook_enabled", "notify_new_ports",
     "show_system_ports", "kiosk_auto_cycle",
+    "smtp_enabled", "smtp_tls", "quiet_hours_enabled",
 }
 
 VALID_THEMES = {
@@ -2706,6 +2836,32 @@ def _normalize_settings(raw: Dict[str, Any]) -> Dict[str, str]:
             except (ValueError, TypeError):
                 raise ValueError("auto_relock_seconds must be between 0 and 86400.")
             out[k] = str(val)
+        elif k == "telemetry_retention_days":
+            try:
+                val = int(v)
+                if not (1 <= val <= 365):
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise ValueError("telemetry_retention_days must be between 1 and 365.")
+            out[k] = str(val)
+        elif k == "smtp_port":
+            try:
+                val = int(v)
+                if not (1 <= val <= 65535):
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise ValueError("smtp_port must be between 1 and 65535.")
+            out[k] = str(val)
+        elif k in ("quiet_hours_start", "quiet_hours_end"):
+            s = str(v).strip()
+            if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", s):
+                raise ValueError(f"{k} must be in HH:MM (24-hour) format.")
+            out[k] = s
+        elif k == "alerts_muted_apps":
+            if isinstance(v, list):
+                out[k] = ",".join(str(x).strip() for x in v if str(x).strip())
+            else:
+                out[k] = str(v)
         elif k == "webhook_type":
             s = str(v).lower()
             if s not in ("generic", "slack", "discord", "telegram", "ntfy", "gotify"):
@@ -2759,6 +2915,8 @@ async def get_settings_endpoint(user: Dict[str, Any] = Depends(require_auth)):
     settings.setdefault("layout", "d")
     settings.setdefault("show_system_ports", "false")
     settings.setdefault("system_ports_extra", "")
+    if settings.get("smtp_password"):
+        settings["smtp_password"] = "********"
     if user.get("role") != "admin" and settings.get("webhook_url"):
         url = settings["webhook_url"]
         parsed = urlparse(url)
@@ -2775,6 +2933,8 @@ async def update_settings_endpoint(settings_dict: Dict[str, Any], user: Dict[str
         msg = str(e)
         code = "INVALID_SETTING_KEY" if "not recognized" in msg else "INVALID_VALUE"
         raise HTTPException(status_code=400, detail={"code": code, "message": msg})
+    if normalized.get("smtp_password") == "********":
+        normalized.pop("smtp_password", None)
 
     global _safe_mode_unlocked_at
     def _persist_settings():
@@ -2825,6 +2985,35 @@ async def test_webhook_endpoint(
             detail={"code": "WEBHOOK_FAILED", "message": msg}
         )
     return {"status": "ok", "message": msg, "url": url, "type": w_type}
+
+
+@app.post("/api/alerts/test-email")
+async def test_email_endpoint(payload: Optional[Dict[str, Any]] = None, user: Dict[str, Any] = Depends(require_admin)):
+    body = payload or {}
+    saved = await asyncio.to_thread(store.get_settings)
+    cfg = {
+        "smtp_host": str(body.get("smtp_host") or saved.get("smtp_host", "")).strip(),
+        "smtp_port": str(body.get("smtp_port") or saved.get("smtp_port", "587")),
+        "smtp_user": str(body.get("smtp_user") or saved.get("smtp_user", "")).strip(),
+        "smtp_password": (
+            saved.get("smtp_password", "")
+            if body.get("smtp_password") in (None, "", "********")
+            else str(body.get("smtp_password"))
+        ),
+        "smtp_from": str(body.get("smtp_from") or saved.get("smtp_from", "")).strip(),
+        "smtp_to": str(body.get("smtp_to") or saved.get("smtp_to", "")).strip(),
+        "smtp_tls": str(body.get("smtp_tls") if body.get("smtp_tls") is not None else saved.get("smtp_tls", "true")),
+    }
+    ok, msg = await asyncio.to_thread(
+        send_email_sync,
+        cfg,
+        "test",
+        "⚓ Portly Email Alert Test: SMTP delivery successful!",
+        {"test": True, "ts": time.time()},
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail={"code": "SMTP_FAILED", "message": msg})
+    return {"status": "ok", "message": msg}
 
 
 # 10. Scan trigger
@@ -2895,6 +3084,8 @@ async def export_data(
                 custom_apps = sanitized_apps
                 if "webhook_url" in settings and settings["webhook_url"]:
                     settings["webhook_url"] = "https://********"
+                if "smtp_password" in settings and settings["smtp_password"]:
+                    settings["smtp_password"] = "********"
 
             store.log_event("export_data", f"Exported full system backup (reveal_secrets={reveal_secrets})", actor=actor)
 
@@ -2911,6 +3102,36 @@ async def export_data(
 
         backup = await asyncio.to_thread(_build_full_backup)
         return JSONResponse(content=backup)
+
+
+@app.get("/api/backups")
+async def list_scheduled_backups(user: Dict[str, Any] = Depends(require_admin)):
+    def _scan():
+        bdir = os.path.join(os.path.dirname(store.db_path), "backups")
+        interval = os.getenv("PORTLY_BACKUP_INTERVAL_HOURS", "0")
+        keep = os.getenv("PORTLY_BACKUP_KEEP", "7")
+        if not os.path.isdir(bdir):
+            return {"interval_hours": interval, "keep": keep, "files": []}
+        items = []
+        for fname in sorted(os.listdir(bdir), reverse=True):
+            if re.fullmatch(r"portly-backup-\d{8}-\d{6}\.json", fname):
+                fpath = os.path.join(bdir, fname)
+                st = os.stat(fpath)
+                items.append({"name": fname, "size_bytes": st.st_size, "mtime": st.st_mtime})
+        return {"interval_hours": interval, "keep": keep, "files": items}
+
+    return await asyncio.to_thread(_scan)
+
+
+@app.get("/api/backups/{filename}")
+async def download_scheduled_backup(filename: str, user: Dict[str, Any] = Depends(require_admin)):
+    if not re.fullmatch(r"portly-backup-\d{8}-\d{6}\.json", filename):
+        raise HTTPException(status_code=400, detail={"code": "INVALID_FILENAME", "message": "Invalid backup filename"})
+    bdir = os.path.join(os.path.dirname(store.db_path), "backups")
+    fpath = os.path.join(bdir, filename)
+    if not os.path.isfile(fpath):
+        raise HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": "Backup not found"})
+    return FileResponse(fpath, media_type="application/json", filename=filename)
 
 
 APP_OVERRIDE_TYPES = {
@@ -3006,13 +3227,50 @@ async def import_data(backup: Dict[str, Any], user: Dict[str, Any] = Depends(req
 
 
 # 12. Authentication & User Management Endpoints
+def _oidc_config() -> Dict[str, str]:
+    return {
+        "issuer": os.getenv("PORTLY_OIDC_ISSUER", "").strip().rstrip("/"),
+        "client_id": os.getenv("PORTLY_OIDC_CLIENT_ID", "").strip(),
+        "client_secret": os.getenv("PORTLY_OIDC_CLIENT_SECRET", "").strip(),
+        "redirect_uri": os.getenv("PORTLY_OIDC_REDIRECT_URI", "").strip(),
+        "provider_name": os.getenv("PORTLY_OIDC_PROVIDER_NAME", "SSO").strip() or "SSO",
+        "auto_provision": os.getenv("PORTLY_OIDC_AUTO_PROVISION", "false").strip().lower(),
+    }
+
+
+def _oidc_enabled() -> bool:
+    cfg = _oidc_config()
+    return bool(cfg["issuer"] and cfg["client_id"] and cfg["client_secret"])
+
+
+_oidc_states: Dict[str, Dict[str, Any]] = {}
+_oidc_discovery_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def _get_oidc_discovery(issuer: str) -> Dict[str, Any]:
+    import urllib.request
+    now = time.time()
+    cached = _oidc_discovery_cache.get(issuer)
+    if cached and (now - cached[0]) < 300:
+        return cached[1]
+    url = f"{issuer}/.well-known/openid-configuration"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    _oidc_discovery_cache[issuer] = (now, data)
+    return data
+
+
 @app.get("/api/auth/me")
 async def auth_me(user: Optional[Dict[str, Any]] = Depends(get_current_user)):
     user_count = await asyncio.to_thread(store.get_user_count)
+    cfg = _oidc_config()
     return {
         "authenticated": user is not None and user.get("role") != "setup",
         "user": user if (user and user.get("role") != "setup") else None,
         "needs_setup": user_count == 0,
+        "oidc_enabled": bool(cfg["issuer"] and cfg["client_id"] and cfg["client_secret"]),
+        "oidc_provider": cfg["provider_name"],
     }
 
 
@@ -3096,6 +3354,20 @@ async def auth_login(data: LoginModel, request: Request, response: Response):
         await asyncio.to_thread(store.log_event, "auth.login_failed", f"Failed login for '{data.username}'", actor=data.username)
         raise HTTPException(status_code=401, detail={"code": "INVALID_CREDENTIALS", "message": "Invalid username or password"})
 
+    if user.get("totp_enabled"):
+        if not data.totp_code:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "TOTP_REQUIRED", "message": "Two-factor authentication code required"},
+            )
+        if not auth.verify_totp_code(user.get("totp_secret") or "", data.totp_code):
+            auth.record_failed_login(ip, data.username)
+            await asyncio.to_thread(store.log_event, "auth.totp_failed", f"Invalid 2FA code for '{data.username}'", actor=data.username)
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "INVALID_TOTP", "message": "Invalid two-factor authentication code"},
+            )
+
     auth.clear_failed_login(data.username)
     def _finish_login():
         store.log_event("auth.login", f"User '{user['username']}' logged in", actor=user["username"])
@@ -3114,6 +3386,186 @@ async def auth_logout(response: Response, session_token: Optional[str] = Cookie(
         await asyncio.to_thread(auth.revoke_session, session_token)
     response.delete_cookie(key="portly_session", path="/")
     return {"status": "logged_out"}
+
+
+@app.post("/api/auth/totp/setup")
+async def auth_totp_setup(user: Dict[str, Any] = Depends(require_auth)):
+    if user.get("role") == "setup" or not user.get("user_id"):
+        raise HTTPException(status_code=403, detail={"code": "AUTH_REQUIRED", "message": "Authenticated user account required"})
+    db_user = await asyncio.to_thread(store.get_user_by_id, user["user_id"])
+    if not db_user:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "User not found"})
+    if db_user.get("totp_enabled"):
+        raise HTTPException(status_code=400, detail={"code": "TOTP_ALREADY_ENABLED", "message": "2FA is already enabled"})
+    secret = auth.generate_totp_secret()
+    await asyncio.to_thread(store.set_user_totp, db_user["id"], secret, False)
+    uri = auth.totp_provisioning_uri(db_user["username"], secret)
+    return {"secret": secret, "otpauth_uri": uri}
+
+
+@app.post("/api/auth/totp/enable")
+async def auth_totp_enable(data: TotpVerifyModel, user: Dict[str, Any] = Depends(require_auth)):
+    if user.get("role") == "setup" or not user.get("user_id"):
+        raise HTTPException(status_code=403, detail={"code": "AUTH_REQUIRED", "message": "Authenticated user account required"})
+    db_user = await asyncio.to_thread(store.get_user_by_id, user["user_id"])
+    if not db_user:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "User not found"})
+    if not await asyncio.to_thread(auth.verify_password, data.password, db_user["password_hash"]):
+        raise HTTPException(status_code=401, detail={"code": "INVALID_PASSWORD", "message": "Current password is incorrect"})
+    secret = db_user.get("totp_secret") or ""
+    if not secret:
+        raise HTTPException(status_code=400, detail={"code": "TOTP_NOT_SETUP", "message": "Run 2FA setup first"})
+    if not auth.verify_totp_code(secret, data.code):
+        raise HTTPException(status_code=400, detail={"code": "INVALID_TOTP", "message": "Invalid 2FA verification code"})
+    await asyncio.to_thread(store.set_user_totp, db_user["id"], secret, True)
+    auth.invalidate_session_cache()
+    await asyncio.to_thread(store.log_event, "auth.totp_enabled", f"User '{db_user['username']}' enabled 2FA", actor=db_user["username"])
+    return {"status": "ok", "totp_enabled": True}
+
+
+@app.post("/api/auth/totp/disable")
+async def auth_totp_disable(data: TotpDisableModel, user: Dict[str, Any] = Depends(require_auth)):
+    if user.get("role") == "setup" or not user.get("user_id"):
+        raise HTTPException(status_code=403, detail={"code": "AUTH_REQUIRED", "message": "Authenticated user account required"})
+    db_user = await asyncio.to_thread(store.get_user_by_id, user["user_id"])
+    if not db_user:
+        raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND", "message": "User not found"})
+    if not await asyncio.to_thread(auth.verify_password, data.password, db_user["password_hash"]):
+        raise HTTPException(status_code=401, detail={"code": "INVALID_PASSWORD", "message": "Current password is incorrect"})
+    if db_user.get("totp_enabled"):
+        if not data.code or not auth.verify_totp_code(db_user.get("totp_secret") or "", data.code):
+            raise HTTPException(status_code=400, detail={"code": "INVALID_TOTP", "message": "Valid 2FA code required to disable 2FA"})
+    await asyncio.to_thread(store.set_user_totp, db_user["id"], None, False)
+    auth.invalidate_session_cache()
+    await asyncio.to_thread(store.log_event, "auth.totp_disabled", f"User '{db_user['username']}' disabled 2FA", actor=db_user["username"])
+    return {"status": "ok", "totp_enabled": False}
+
+
+def _oidc_redirect_uri(request: Request, cfg: Dict[str, str]) -> str:
+    if cfg["redirect_uri"]:
+        return cfg["redirect_uri"]
+    scheme = "https" if _is_secure_request(request) else request.url.scheme
+    host = request.headers.get("host", "127.0.0.1:5533")
+    return f"{scheme}://{host}/api/auth/oidc/callback"
+
+
+@app.get("/api/auth/oidc/status")
+async def auth_oidc_status():
+    cfg = _oidc_config()
+    return {
+        "enabled": bool(cfg["issuer"] and cfg["client_id"] and cfg["client_secret"]),
+        "provider_name": cfg["provider_name"],
+    }
+
+
+@app.get("/api/auth/oidc/login")
+async def auth_oidc_login(request: Request):
+    import base64
+    import hashlib
+    import secrets
+    from urllib.parse import urlencode
+
+    cfg = _oidc_config()
+    if not (cfg["issuer"] and cfg["client_id"] and cfg["client_secret"]):
+        raise HTTPException(status_code=404, detail={"code": "OIDC_DISABLED", "message": "OIDC SSO is not configured"})
+    try:
+        disc = await asyncio.to_thread(_get_oidc_discovery, cfg["issuer"])
+    except Exception as e:
+        raise HTTPException(status_code=502, detail={"code": "OIDC_DISCOVERY_ERROR", "message": f"OIDC discovery failed: {e}"})
+    auth_ep = disc.get("authorization_endpoint")
+    if not auth_ep:
+        raise HTTPException(status_code=502, detail={"code": "OIDC_DISCOVERY_ERROR", "message": "Missing authorization_endpoint"})
+
+    now = time.time()
+    for k in [k for k, v in _oidc_states.items() if now - v["created_at"] > 600]:
+        _oidc_states.pop(k, None)
+    if len(_oidc_states) >= 128:
+        _oidc_states.pop(next(iter(_oidc_states)), None)
+
+    state = secrets.token_urlsafe(24)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    _oidc_states[state] = {"verifier": verifier, "created_at": now}
+
+    params = urlencode({
+        "response_type": "code",
+        "client_id": cfg["client_id"],
+        "redirect_uri": _oidc_redirect_uri(request, cfg),
+        "scope": "openid profile email",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    })
+    return RedirectResponse(url=f"{auth_ep}?{params}", status_code=302)
+
+
+@app.get("/api/auth/oidc/callback")
+async def auth_oidc_callback(
+    request: Request,
+    code: Optional[str] = Query(None),
+    state: Optional[str] = Query(None),
+    error: Optional[str] = Query(None),
+):
+    import secrets
+    import urllib.request
+    from urllib.parse import urlencode
+
+    if error:
+        raise HTTPException(status_code=401, detail={"code": "OIDC_ERROR", "message": error})
+    cfg = _oidc_config()
+    if not (cfg["issuer"] and cfg["client_id"] and cfg["client_secret"]):
+        raise HTTPException(status_code=404, detail={"code": "OIDC_DISABLED", "message": "OIDC SSO is not configured"})
+    entry = _oidc_states.pop(state or "", None)
+    if not entry or (time.time() - entry["created_at"]) > 600 or not code:
+        raise HTTPException(status_code=400, detail={"code": "INVALID_OIDC_STATE", "message": "Invalid or expired OIDC login state"})
+
+    def _exchange_and_userinfo():
+        disc = _get_oidc_discovery(cfg["issuer"])
+        token_ep = disc.get("token_endpoint")
+        userinfo_ep = disc.get("userinfo_endpoint")
+        if not token_ep or not userinfo_ep:
+            raise RuntimeError("OIDC discovery missing token_endpoint or userinfo_endpoint")
+        body = urlencode({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": _oidc_redirect_uri(request, cfg),
+            "client_id": cfg["client_id"],
+            "client_secret": cfg["client_secret"],
+            "code_verifier": entry["verifier"],
+        }).encode("utf-8")
+        req = urllib.request.Request(token_ep, data=body, headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            tok_data = json.loads(resp.read().decode("utf-8"))
+        access_tok = tok_data.get("access_token")
+        if not access_tok:
+            raise RuntimeError("OIDC token response missing access_token")
+        u_req = urllib.request.Request(userinfo_ep, headers={"Authorization": f"Bearer {access_tok}", "Accept": "application/json"})
+        with urllib.request.urlopen(u_req, timeout=10) as u_resp:
+            return json.loads(u_resp.read().decode("utf-8"))
+
+    try:
+        userinfo = await asyncio.to_thread(_exchange_and_userinfo)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail={"code": "OIDC_EXCHANGE_FAILED", "message": f"OIDC login failed: {e}"})
+
+    username = (userinfo.get("preferred_username") or userinfo.get("email") or userinfo.get("sub") or "").strip()
+    if not username:
+        raise HTTPException(status_code=401, detail={"code": "OIDC_NO_USERNAME", "message": "OIDC provider did not return a username"})
+
+    db_user = await asyncio.to_thread(store.get_user, username)
+    if not db_user:
+        if cfg["auto_provision"] in ("viewer", "admin"):
+            pw_hash = await asyncio.to_thread(auth.hash_password, secrets.token_urlsafe(32))
+            uid = f"u_{uuid.uuid4().hex[:12]}"
+            db_user = await asyncio.to_thread(store.create_user, uid, username, pw_hash, cfg["auto_provision"])
+        else:
+            raise HTTPException(status_code=403, detail={"code": "OIDC_USER_NOT_FOUND", "message": f"User '{username}' is not provisioned in Portly"})
+
+    token = await asyncio.to_thread(auth.create_session, db_user["id"], db_user["username"], role=db_user.get("role", "viewer"))
+    await asyncio.to_thread(store.log_event, "auth.oidc_login", f"User '{db_user['username']}' signed in via OIDC", actor=db_user["username"])
+    resp = RedirectResponse(url="/", status_code=302)
+    resp.set_cookie(key="portly_session", value=token, httponly=True, samesite="lax", secure=_is_secure_request(request), max_age=86400 * 7, path="/")
+    return resp
 
 
 # User Management Endpoints (S-5)

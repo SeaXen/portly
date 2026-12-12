@@ -2,7 +2,15 @@
 
 All notable changes to Portly are documented in this file.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-12
+
+### ✨ Added
+- **Scheduled backups & UI**: set `PORTLY_BACKUP_INTERVAL_HOURS` to write secret-masked JSON backups to `<data dir>/backups/` (`PORTLY_BACKUP_KEEP`, default 7), and list/download them from Settings (`GET /api/backups`).
+- **TOTP 2FA & OIDC SSO**: RFC 6238 authenticator-app 2FA for user accounts (`/api/auth/totp/*`) and optional OIDC PKCE login (`PORTLY_OIDC_ISSUER`, `PORTLY_OIDC_CLIENT_ID`, `PORTLY_OIDC_CLIENT_SECRET`, `PORTLY_OIDC_AUTO_PROVISION`).
+- **Long-term Telemetry History**: SQLite `telemetry_history` table storing 15-minute host samples with configurable `telemetry_retention_days` (default 30) and 24h/7d/30d trend charts in the System drawer (`/api/stats/history`).
+- **Email (SMTP) Alerts, Quiet Hours & Muted Apps**: SMTP email alert delivery (`POST /api/alerts/test-email`), HH:MM quiet-hours suppression, and comma-separated per-app alert muting.
+- **SSE Idle Optimization**: `stats` ticks omit redundant `history` arrays and skip identical idle broadcasts.
+- **Multi-arch Docker Release**: `.github/workflows/docker-publish.yml` now builds `linux/amd64,linux/arm64` via QEMU + Buildx.
 
 ### 🎨 v3 Launcher Redesign & UX Overhaul
 - **6 Switchable Home Layouts**: Added **Compact Dock (`d`, default)**, **App Store (`a`)**, **Dashboard (`b`)**, **Split Master-Detail (`c`)**, **Terminal (`e`, keyboard `j`/`k`/Enter/`/` navigation)**, and **Glass Bento (`f`)** in Settings and persisted via `settings.layout`.

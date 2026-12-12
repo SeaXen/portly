@@ -40,7 +40,7 @@ export const DashboardLayout: React.FC<LayoutProps> = ({
 }) => {
   const { success, error } = useToast();
   const telemetryCtx = useOptionalTelemetry();
-  const cpuHistory = telemetryCtx?.cpuHistory ?? [];
+  const cpuHistory = useMemo(() => telemetryCtx?.cpuHistory ?? [], [telemetryCtx?.cpuHistory]);
 
   const greeting = greetingForHour(new Date().getHours());
   const runningCount = useMemo(() => groups.filter((g) => g.status === 'up').length, [groups]);

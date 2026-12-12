@@ -202,3 +202,54 @@ def test_sse_split_stream_stats_vs_snapshot(monkeypatch):
         assert "apps" not in second_data
 
     asyncio.run(_run())
+
+
+def test_idle_identical_stats_tick_skipped_and_history_omitted(monkeypatch):
+    """Identical stats + app_metrics ticks do not emit redundant SSE events."""
+    import time
+    from portly.backend import stats as stats_module
+
+    q = asyncio.Queue(maxsize=16)
+    app_idle = {
+        "id": "host:p:8080/tcp",
+        "name": "srv",
+        "port": 8080,
+        "proto": "tcp",
+        "source": "host",
+        "status": "up",
+        "cpu_percent": 1.0,
+        "ram_mb": 20.0,
+        "uptime_sec": None,
+        "stats_age_sec": None,
+    }
+    monkeypatch.setattr(app_module, "_sse_subscribers", [q])
+    monkeypatch.setattr(app_module, "_last_sse_structural_key", None)
+    monkeypatch.setattr(app_module, "_last_sse_stats_key", None)
+    monkeypatch.setattr(app_module, "_last_sse_app_metrics_key", None)
+    monkeypatch.setattr(app_module, "_refresh_seq", 0)
+    monkeypatch.setattr(app_module, "_refresh_done_seq", 0)
+    monkeypatch.setattr(app_module, "merge_discovered_apps", lambda store, public_host="": ([app_idle], []))
+    monkeypatch.setattr(app_module, "detect_changes", lambda apps, conflicts, store: [])
+    monkeypatch.setattr(app_module, "is_docker_available", lambda: (True, ""))
+    monkeypatch.setattr(app_module, "collect_snapshot", lambda **kw: {})
+    monkeypatch.setattr(
+        app_module,
+        "get_current_stats",
+        lambda **kw: {"cpu": {"percent": 2.0, **({} if not kw.get("include_history", True) else {"history": [2.0]})}, "ts": time.time()},
+    )
+
+    async def _run():
+        await app_module._real_refresh_discovery()
+        assert q.qsize() == 1
+        snap = json.loads(q.get_nowait())
+        assert snap["type"] == "snapshot"
+        assert "history" in snap["stats"]["cpu"]
+
+        # Second identical idle scan -> skipped completely
+        await app_module._real_refresh_discovery()
+        assert q.qsize() == 0
+
+    asyncio.run(_run())
+    compact = stats_module.get_current_stats(include_history=False)
+    assert "history" not in compact["cpu"]
+
